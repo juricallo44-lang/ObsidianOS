@@ -10,12 +10,17 @@
 
 #define OS_FACTORY(ID) OS_FACTORY_##ID
 
+AppBase *createCalculatorApp();
+AppBase *createConvertApp();
+AppBase *createTipSplitApp();
+AppBase *createPercentApp();
+
 #define OS_FACTORY_Phone nullptr
 #define OS_FACTORY_Messages nullptr
 #define OS_FACTORY_Weather nullptr
 #define OS_FACTORY_News nullptr
 #define OS_FACTORY_Clock nullptr
-#define OS_FACTORY_Calculator nullptr
+#define OS_FACTORY_Calculator (&createCalculatorApp)
 #define OS_FACTORY_Notes nullptr
 #define OS_FACTORY_Files nullptr
 #define OS_FACTORY_Calendar nullptr
@@ -34,9 +39,9 @@
 #define OS_FACTORY_Books nullptr
 #define OS_FACTORY_Compass nullptr
 #define OS_FACTORY_Bookmarks nullptr
-#define OS_FACTORY_Convert nullptr
-#define OS_FACTORY_TipSplit nullptr
-#define OS_FACTORY_Percent nullptr
+#define OS_FACTORY_Convert (&createConvertApp)
+#define OS_FACTORY_TipSplit (&createTipSplitApp)
+#define OS_FACTORY_Percent (&createPercentApp)
 #define OS_FACTORY_Password nullptr
 #define OS_FACTORY_Morse nullptr
 #define OS_FACTORY_Binary nullptr

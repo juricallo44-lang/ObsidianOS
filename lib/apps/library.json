@@ -1,2 +1,2 @@
 { "name": "apps", "version": "1.0.0", "frameworks": "arduino", "platforms": "espressif32",
-  "build": { "includeDir": "include", "srcDir": "src", "flags": ["-Wall", "-Wextra"] } }
+  "build": { "includeDir": "include", "srcDir": ".", "srcFilter": ["+<*>", "-<include/>"], "flags": ["-Wall", "-Wextra", "-I."] } }
