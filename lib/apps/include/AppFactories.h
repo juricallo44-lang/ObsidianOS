@@ -1,4 +1,4 @@
-// AppFactories — one factory per app. Each app's factory is listed here as
+// AppFactories - one factory per app. Each app's factory is listed here as
 // soon as the app exists; OS_REQUIRE_ALL_FACTORIES turns a missing one into a
 // compile error (set once all 44 apps are in, end of Phase 4).
 #pragma once
@@ -19,6 +19,10 @@ AppBase *createMorseApp();
 AppBase *createBinaryApp();
 AppBase *createColorsApp();
 AppBase *createDiceApp();
+AppBase *createFlashlightApp();
+AppBase *createReactionApp();
+AppBase *createGame2048App();
+AppBase *createBreatheApp();
 AppBase *createCoinApp();
 AppBase *createRandomApp();
 AppBase *createMultiplyApp();
@@ -42,7 +46,7 @@ AppBase *createMultiplyApp();
 #define OS_FACTORY_Shopping nullptr
 #define OS_FACTORY_Habits nullptr
 #define OS_FACTORY_Water nullptr
-#define OS_FACTORY_Breathe nullptr
+#define OS_FACTORY_Breathe (&createBreatheApp)
 #define OS_FACTORY_Wallet nullptr
 #define OS_FACTORY_Books nullptr
 #define OS_FACTORY_Compass nullptr
@@ -54,14 +58,14 @@ AppBase *createMultiplyApp();
 #define OS_FACTORY_Morse (&createMorseApp)
 #define OS_FACTORY_Binary (&createBinaryApp)
 #define OS_FACTORY_Colors (&createColorsApp)
-#define OS_FACTORY_Flashlight nullptr
+#define OS_FACTORY_Flashlight (&createFlashlightApp)
 #define OS_FACTORY_Dice (&createDiceApp)
 #define OS_FACTORY_Coin (&createCoinApp)
 #define OS_FACTORY_Random (&createRandomApp)
 #define OS_FACTORY_Multiply (&createMultiplyApp)
 #define OS_FACTORY_MetroRun nullptr
-#define OS_FACTORY_Reaction nullptr
-#define OS_FACTORY_Game2048 nullptr
+#define OS_FACTORY_Reaction (&createReactionApp)
+#define OS_FACTORY_Game2048 (&createGame2048App)
 #define OS_FACTORY_Music nullptr
 #define OS_FACTORY_Photos nullptr
 #define OS_FACTORY_Camera nullptr
