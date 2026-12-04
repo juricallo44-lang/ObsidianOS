@@ -14,7 +14,7 @@ One line per autonomous decision: decision — reason.
 - HTTPS uses ESP-IDF `esp_http_client` with `esp_crt_bundle_attach` (sdkconfig has `CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_FULL=1`) — verified TLS with the built-in Mozilla CA bundle, native redirect handling and timeouts.
 - ESP-NOW send callback signature is derived from `esp_now_send_cb_t` via a template trait — works on IDF 5.x before and after the `wifi_tx_info_t` change without version-specific code paths.
 - ES8311 coefficients: all supported rates run MCLK = 256 x fs, for which the esp-bsp coefficient table row is identical (pre_div 1, mult x1, adc/dac div 1, lrck 0x00FF, bclk div 4, osr 0x10) — so rate changes only reconfigure I2S.
-- No host C/C++ compiler is installed on this machine (no gcc/g++/clang); see Phase 3 entry for how `pio test -e native` is handled.
+- No host C/C++ compiler was installed on this machine; at the user's request WinLibs GCC 16.2.0 (POSIX threads, UCRT) was installed with winget (`BrechtSanders.WinLibs.POSIX.UCRT`), which puts `mingw64in` on the user PATH — see Phase 3.
 
 ## Phase 2 — services and shell
 - `__int128` is unavailable on Xtensa: `percentOfCents` splits cents into a multiple of 10000 plus remainder so every product fits in int64 — same rounding, no overflow for realistic amounts.
@@ -36,3 +36,9 @@ One line per autonomous decision: decision — reason.
 - Long-press on a launcher tile shows the §5.5 info toast (name + description).
 - Onboarding stores only the weather city name and clears any saved coordinates; the Weather app geocodes the name on its first open — the wizard may run offline.
 - The app table (`AppRegistry`) is checked at compile time: 44 entries, AppId order, and (from the end of Phase 4) a factory for every app via `OS_REQUIRE_ALL_FACTORIES`.
+
+## Phase 3 — logic tests
+- Host compiler: WinLibs GCC 16.2.0 via winget — a self-contained MinGW-w64 toolchain that PlatformIO's `native` platform finds as `gcc`/`g++` on PATH; no MSYS2 or Visual Studio needed.
+- `[env:native]` adds `-DUNITY_INCLUDE_DOUBLE -DUNITY_DOUBLE_PRECISION=1e-12` and `-Wall -Wextra` — Unity's double assertions are compiled out by default, and the tests obey the same warning rule as the firmware.
+- The expression engine closes missing right parentheses at the end of input (`sqrt(16` = 4), as phone calculators do; the tests pin this behaviour, while unbalanced `)` , empty `()`, dangling operators and empty input remain syntax errors.
+- The test file provides `setup()`/`loop()` under `ARDUINO`, so the same suite can also run on the board.

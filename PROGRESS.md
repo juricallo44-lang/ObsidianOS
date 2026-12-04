@@ -5,8 +5,8 @@
 | 0 — Environment, pins, decisions | done | — |
 | 1 — Board bring-up skeleton | done | `pio run` 0 errors / 0 own warnings |
 | 2 — Services and UI shell | done | `pio run` 0 errors / 0 own warnings, RAM 22.8 %, flash 29.7 % (1.95 MB of 6.25 MB) |
-| 3 — Logic tests (`pio test -e native`) | next | |
-| 4 — The 44 apps | pending | |
+| 3 — Logic tests (`pio test -e native`) | done | 25 test cases, 25 passed, 0 warnings (GCC 16.2.0 host) |
+| 4 — The 44 apps | next | |
 | 5 — Hardening and stress test | pending | |
 | 6 — Final checks | pending | |
 
