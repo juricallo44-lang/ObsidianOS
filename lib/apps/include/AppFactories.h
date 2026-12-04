@@ -18,6 +18,10 @@ AppBase *createPasswordApp();
 AppBase *createMorseApp();
 AppBase *createBinaryApp();
 AppBase *createColorsApp();
+AppBase *createDiceApp();
+AppBase *createCoinApp();
+AppBase *createRandomApp();
+AppBase *createMultiplyApp();
 
 #define OS_FACTORY_Phone nullptr
 #define OS_FACTORY_Messages nullptr
@@ -51,10 +55,10 @@ AppBase *createColorsApp();
 #define OS_FACTORY_Binary (&createBinaryApp)
 #define OS_FACTORY_Colors (&createColorsApp)
 #define OS_FACTORY_Flashlight nullptr
-#define OS_FACTORY_Dice nullptr
-#define OS_FACTORY_Coin nullptr
-#define OS_FACTORY_Random nullptr
-#define OS_FACTORY_Multiply nullptr
+#define OS_FACTORY_Dice (&createDiceApp)
+#define OS_FACTORY_Coin (&createCoinApp)
+#define OS_FACTORY_Random (&createRandomApp)
+#define OS_FACTORY_Multiply (&createMultiplyApp)
 #define OS_FACTORY_MetroRun nullptr
 #define OS_FACTORY_Reaction nullptr
 #define OS_FACTORY_Game2048 nullptr

@@ -19,6 +19,9 @@ lv_obj_t *kvRow(lv_obj_t *parent, const char *key, const char *value);
 void fmtFixed(double v, int decimals, bool trim, char *out, size_t cap);
 // Parse a decimal typed on the keyboard ("1,5" accepted). false on empty/invalid.
 bool parseDouble(const char *s, double &out);
+// Unbiased hardware random numbers (esp_random + rejection sampling).
+uint32_t randBelow(uint32_t n);            // [0, n)
+int32_t randRange(int32_t lo, int32_t hi); // inclusive
 // Free a heap object when its widget is deleted.
 void deleteWith(lv_obj_t *obj, void *heapPtr);
 } // namespace Kit

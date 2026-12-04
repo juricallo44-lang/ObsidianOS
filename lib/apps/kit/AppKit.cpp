@@ -1,9 +1,12 @@
 #include "AppKit.h"
 
+#include <esp_random.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#include "os_logic/misc.h"
 
 namespace Kit {
 
@@ -77,6 +80,13 @@ bool parseDouble(const char *s, double &out) {
   out = v;
   return true;
 }
+
+namespace {
+uint32_t hw(void *) { return esp_random(); }
+} // namespace
+
+uint32_t randBelow(uint32_t n) { return n ? oslogic::uniformBelow(hw, nullptr, n) : 0; }
+int32_t randRange(int32_t lo, int32_t hi) { return oslogic::uniformRange(hw, nullptr, lo, hi); }
 
 void deleteWith(lv_obj_t *obj, void *heapPtr) {
   lv_obj_add_event_cb(
