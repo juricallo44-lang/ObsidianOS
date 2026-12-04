@@ -39,6 +39,7 @@ public:
                        if (idx < 4) {
                          self->tipPct_ = kPresets[idx];
                          lv_slider_set_value(Ui::rowSlider(self->slider_), self->tipPct_, LV_ANIM_ON);
+                         lv_label_set_text_fmt(Ui::rowRight(self->slider_), "%d", self->tipPct_);
                        }
                        self->update();
                      },

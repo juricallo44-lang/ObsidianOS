@@ -14,6 +14,10 @@ AppBase *createCalculatorApp();
 AppBase *createConvertApp();
 AppBase *createTipSplitApp();
 AppBase *createPercentApp();
+AppBase *createPasswordApp();
+AppBase *createMorseApp();
+AppBase *createBinaryApp();
+AppBase *createColorsApp();
 
 #define OS_FACTORY_Phone nullptr
 #define OS_FACTORY_Messages nullptr
@@ -42,10 +46,10 @@ AppBase *createPercentApp();
 #define OS_FACTORY_Convert (&createConvertApp)
 #define OS_FACTORY_TipSplit (&createTipSplitApp)
 #define OS_FACTORY_Percent (&createPercentApp)
-#define OS_FACTORY_Password nullptr
-#define OS_FACTORY_Morse nullptr
-#define OS_FACTORY_Binary nullptr
-#define OS_FACTORY_Colors nullptr
+#define OS_FACTORY_Password (&createPasswordApp)
+#define OS_FACTORY_Morse (&createMorseApp)
+#define OS_FACTORY_Binary (&createBinaryApp)
+#define OS_FACTORY_Colors (&createColorsApp)
 #define OS_FACTORY_Flashlight nullptr
 #define OS_FACTORY_Dice nullptr
 #define OS_FACTORY_Coin nullptr
