@@ -1,0 +1,408 @@
+#include "Shell.h"
+
+#include <Arduino.h>
+#include <esp_task_wdt.h>
+#include <lvgl.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "AppManager.h"
+#include "AudioService.h"
+#include "ChatService.h"
+#include "ControlCenter.h"
+#include "Daemon.h"
+#include "Display.h"
+#include "HomeBar.h"
+#include "Keyboard.h"
+#include "Launcher.h"
+#include "LedService.h"
+#include "LockScreen.h"
+#include "Log.h"
+#include "MessageStores.h"
+#include "Notifications.h"
+#include "Onboarding.h"
+#include "Overlays.h"
+#include "Settings.h"
+#include "StatusBar.h"
+#include "SystemState.h"
+#include "Theme.h"
+#include "Toast.h"
+#include "VectorIcons.h"
+#include "Widgets.h"
+
+namespace {
+constexpr uint32_t kSplashMs = 600;
+constexpr uint32_t kWdtTimeoutMs = 8000;
+constexpr int kMaxEventsPerLoop = 12;
+
+lv_obj_t *s_screen = nullptr;
+lv_obj_t *s_splash = nullptr;
+bool s_locked = false;
+bool s_dimmed = false;
+uint32_t s_dimTouch = 0;
+bool s_callBypass = false; // call accepted from the lock screen: relock when it ends
+uint32_t s_lastRefresh = 0;
+
+// ---------------------------------------------------------------- splash (logo from primitives)
+void buildSplash() {
+  s_splash = lv_obj_create(lv_layer_sys());
+  lv_obj_remove_style_all(s_splash);
+  lv_obj_add_style(s_splash, Theme::screen(), 0);
+  lv_obj_set_size(s_splash, 320, 480);
+  lv_obj_clear_flag(s_splash, LV_OBJ_FLAG_SCROLLABLE);
+
+  lv_obj_t *tile = lv_obj_create(s_splash);
+  lv_obj_remove_style_all(tile);
+  lv_obj_add_style(tile, Theme::accent(), 0);
+  lv_obj_set_style_radius(tile, 30, 0);
+  lv_obj_set_size(tile, 112, 112);
+  lv_obj_align(tile, LV_ALIGN_CENTER, 0, -50);
+  // faceted obsidian gem: outline + two facet lines in ink colour
+  static const lv_point_t kOutline[] = {{28, 0}, {56, 0}, {78, 26}, {42, 76}, {6, 26}, {28, 0}};
+  static const lv_point_t kFacetA[] = {{6, 26}, {78, 26}};
+  static const lv_point_t kFacetB[] = {{28, 0}, {36, 26}, {42, 76}, {48, 26}, {56, 0}};
+  const lv_point_t *pts[] = {kOutline, kFacetA, kFacetB};
+  const uint16_t cnt[] = {6, 2, 5};
+  lv_obj_t *gem = Ui::plain(tile);
+  lv_obj_set_size(gem, 84, 78);
+  lv_obj_align(gem, LV_ALIGN_CENTER, 0, 2);
+  for (int i = 0; i < 3; ++i) {
+    lv_obj_t *ln = lv_line_create(gem);
+    lv_line_set_points(ln, pts[i], cnt[i]);
+    lv_obj_set_style_line_width(ln, i == 0 ? 5 : 3, 0);
+    lv_obj_set_style_line_rounded(ln, true, 0);
+    lv_obj_set_style_line_color(ln, Theme::pal().ink, 0);
+  }
+  lv_obj_t *name = lv_label_create(s_splash);
+  lv_obj_add_style(name, Theme::big(), 0);
+  lv_label_set_text(name, "ObsidianOS");
+  lv_obj_align(name, LV_ALIGN_CENTER, 0, 40);
+  lv_obj_t *ver = lv_label_create(s_splash);
+  lv_obj_add_style(ver, Theme::small(), 0);
+  lv_label_set_text(ver, "pocket smartphone OS");
+  lv_obj_align(ver, LV_ALIGN_CENTER, 0, 72);
+}
+
+// ---------------------------------------------------------------- watchdog
+void wdtBegin() {
+  esp_task_wdt_config_t cfg = {};
+  cfg.timeout_ms = kWdtTimeoutMs;
+  cfg.idle_core_mask = 0;
+  cfg.trigger_panic = true;
+  if (esp_task_wdt_init(&cfg) == ESP_ERR_INVALID_STATE) esp_task_wdt_reconfigure(&cfg);
+  esp_task_wdt_add(nullptr);
+}
+
+void feed() {
+  esp_task_wdt_reset();
+  Daemon::setUiHeartbeat();
+}
+
+// ---------------------------------------------------------------- chrome hooks for AppManager
+void showHome(bool visible) { Launcher::setVisible(visible); }
+
+void setChrome(bool visible) {
+  StatusBar::setVisible(visible);
+  HomeBar::setVisible(visible && !s_callBypass, visible && !s_callBypass);
+}
+
+void onUnlocked() {
+  s_locked = false;
+  Daemon::setLocked(false);
+  AppManager::resumeCurrent();
+  Launcher::refresh();
+}
+
+void onCallAccepted() {
+  if (s_locked) {
+    // answer over the lock screen: the call UI shows, navigation stays locked
+    s_callBypass = true;
+    LockScreen::hide();
+    HomeBar::setVisible(false, false);
+  }
+  AppManager::launch(AppId::Phone, makeIntent("call"));
+}
+
+void endCallBypass() {
+  if (!s_callBypass) return;
+  s_callBypass = false;
+  HomeBar::setVisible(!AppManager::fullscreen(), !AppManager::fullscreen());
+  Shell::lockNow();
+}
+
+void finishOnboarding() {
+  HomeBar::setVisible(true, true);
+  Launcher::setVisible(true);
+  Toast::success("Welcome! Long-press a tile to learn what it does.");
+}
+
+// ---------------------------------------------------------------- notifications raised by the shell
+void notifyChat(const ChatMessage *m) {
+  if (!m || m->outgoing) return;
+  bool viewing = !s_locked && AppManager::currentId() == AppId::Messages && !Display::screenOff();
+  if (viewing) return;
+  char title[40];
+  Contact c;
+  if (ContactsStore::findByMac(m->mac, c)) strlcpy(title, c.name, sizeof(title));
+  else strlcpy(title, m->nick[0] ? m->nick : "Unknown device", sizeof(title));
+  if (m->broadcast) strlcat(title, " (Broadcast)", sizeof(title));
+  NotificationCenter::post("Messages", title, m->text);
+  AudioService::playSequence(SoundId::Notification);
+  LedService::notifyBlink(255, 107, 26, 2);
+  char t[256];
+  snprintf(t, sizeof(t), "%s: %s", title, m->text);
+  if (!s_locked) Toast::info(t);
+}
+
+void notifyMail(uint32_t id) {
+  MailHeader h;
+  if (!MailStore::find(id, h)) return;
+  if (!s_locked && AppManager::currentId() == AppId::Mail) return;
+  NotificationCenter::post("Mail", h.from[0] ? h.from : "LAN Mail", h.subject[0] ? h.subject : "(no subject)",
+                           (int32_t)id);
+  AudioService::playSequence(SoundId::Notification);
+  LedService::notifyBlink(80, 200, 255, 2);
+  if (!s_locked) Toast::info("New LAN mail");
+}
+
+void notifyMissedCall(const uint8_t *mac) {
+  char name[40] = "Unknown device";
+  if (mac) {
+    Contact c;
+    PeerInfo p;
+    if (ContactsStore::findByMac(mac, c)) strlcpy(name, c.name, sizeof(name));
+    else if (ChatService::peerByMac(mac, p) && p.nick[0]) strlcpy(name, p.nick, sizeof(name));
+    else macToStr(mac, name);
+  }
+  NotificationCenter::post("Phone", "Missed call", name);
+}
+
+// ---------------------------------------------------------------- event routing
+void handle(UiEvent &ev) {
+  if (Onboarding::active() && Onboarding::onEvent(ev)) {
+    EventBus::release(ev);
+    return;
+  }
+  switch (ev.type) {
+  case EventType::Toast:
+    Toast::show((ToastKind)ev.i0, ev.payload ? static_cast<const char *>(ev.payload) : "");
+    EventBus::release(ev);
+    return;
+  case EventType::AlarmFire:
+    Shell::wake();
+    Overlays::showAlarm(ev.i0, static_cast<const char *>(ev.payload));
+    EventBus::release(ev);
+    return;
+  case EventType::TimerDone:
+    Shell::wake();
+    Overlays::showTimerDone();
+    break; // the Clock app also updates its timer view
+  case EventType::ReminderFire: {
+    const char *title = ev.payload ? static_cast<const char *>(ev.payload) : "Reminder";
+    NotificationCenter::post("Reminders", title, "Reminder due", ev.i0);
+    Shell::wake();
+    char t[80];
+    snprintf(t, sizeof(t), LV_SYMBOL_BELL " %s", title);
+    Toast::info(t);
+    break;
+  }
+  case EventType::WaterRemind:
+    NotificationCenter::post("Water", "Time for some water", "Log a glass to keep your streak going");
+    if (!s_locked) Toast::info("Time for a glass of water");
+    break;
+  case EventType::ButtonHome:
+    if (Display::screenOff() || s_dimmed) {
+      Shell::wake();
+    } else if (!s_locked && !s_callBypass && !Overlays::active() && !Onboarding::active()) {
+      if (Recents::isOpen()) Recents::close();
+      if (ControlCenter::isOpen()) ControlCenter::close();
+      if (Ui::modalOpen()) Ui::closeModal();
+      Keyboard::hide();
+      AppManager::goHome();
+    }
+    EventBus::release(ev);
+    return;
+  case EventType::ButtonLock:
+    if (Display::screenOff()) {
+      Shell::wake();
+    } else if (!Overlays::active()) {
+      if (!Onboarding::active() && !s_callBypass) Shell::lockNow();
+      Shell::sleepScreen();
+    }
+    EventBus::release(ev);
+    return;
+  case EventType::AutolockDim:
+    if (!Display::screenOff() && !Overlays::active()) {
+      s_dimmed = true;
+      s_dimTouch = Display::lastTouchMs();
+      Display::fadeBacklight(20, 400);
+    }
+    EventBus::release(ev);
+    return;
+  case EventType::AutolockLock:
+    if (!Overlays::active() && ChatService::callState() == ChatService::CallState::Idle) {
+      if (!Onboarding::active()) Shell::lockNow();
+      Shell::sleepScreen();
+    }
+    EventBus::release(ev);
+    return;
+  case EventType::CallRing: {
+    const PeerInfo *p = static_cast<const PeerInfo *>(ev.payload);
+    if (p) {
+      Shell::wake();
+      Overlays::showIncomingCall(p->mac, p->nick);
+    }
+    break;
+  }
+  case EventType::CallEnded:
+  case EventType::CallDeclined:
+    if (Overlays::active() && ev.type == EventType::CallEnded) {
+      notifyMissedCall(static_cast<const uint8_t *>(ev.payload));
+    }
+    Overlays::hideCall();
+    if (s_callBypass) {
+      AppManager::dispatch(ev); // let Phone close its call view first
+      endCallBypass();
+      return;
+    }
+    break;
+  case EventType::ChatMessage: notifyChat(static_cast<const ChatMessage *>(ev.payload)); break;
+  case EventType::MailReceived: notifyMail((uint32_t)ev.i0); break;
+  case EventType::NetStatus:
+  case EventType::TimeSynced:
+    StatusBar::refresh();
+    Launcher::refresh();
+    break;
+  case EventType::Midnight:
+    Launcher::refresh();
+    if (s_locked) LockScreen::refresh();
+    break;
+  case EventType::ThemeChanged:
+    Shell::applyTheme((uint8_t)ev.i0);
+    EventBus::release(ev);
+    return;
+  default: break;
+  }
+  AppManager::dispatch(ev);
+}
+
+void drainQueue() {
+  QueueHandle_t q = EventBus::uiQueue();
+  UiEvent ev;
+  for (int i = 0; i < kMaxEventsPerLoop && xQueueReceive(q, &ev, 0) == pdTRUE; ++i) handle(ev);
+}
+
+void wakeHandling() {
+  if (Display::consumeWakeRequest()) Shell::wake();
+  if (s_dimmed && Display::lastTouchMs() != s_dimTouch) Shell::wake();
+}
+
+void buildShell(const Shell::Config &cfg) {
+  lv_obj_t *scr = s_screen;
+  Launcher::begin(scr, Shell::lockNow);
+  AppManager::Hooks hooks{showHome, setChrome};
+  AppManager::begin(cfg.apps, cfg.appCount, scr, hooks);
+  StatusBar::begin();
+  HomeBar::begin();
+  Keyboard::begin();
+  LockScreen::begin(onUnlocked);
+  Toast::begin();
+  Overlays::setOnCallAccepted(onCallAccepted);
+  if (!Settings::get().onboarded) {
+    Launcher::setVisible(false);
+    HomeBar::setVisible(false, false);
+    s_locked = false;
+    Daemon::setLocked(false);
+    Onboarding::start(finishOnboarding);
+  } else {
+    Shell::lockNow();
+  }
+}
+} // namespace
+
+namespace Shell {
+
+void uiTask(void *config) {
+  const Config cfg = *static_cast<const Config *>(config);
+  wdtBegin();
+  SysSettings set = Settings::get();
+  Theme::begin(set.theme);
+  VectorIcons::begin();
+  s_screen = lv_scr_act();
+  lv_obj_remove_style_all(s_screen);
+  lv_obj_add_style(s_screen, Theme::screen(), 0);
+  lv_obj_clear_flag(s_screen, LV_OBJ_FLAG_SCROLLABLE);
+
+  buildSplash();
+  uint32_t splashStart = millis();
+  bool faded = false;
+  bool built = false;
+  for (;;) {
+    uint32_t ms = lv_timer_handler();
+    uint32_t now = millis();
+    if (!faded && Display::firstFrameFlushed()) {
+      faded = true;
+      Display::fadeBacklight(set.bright, 400);
+      AudioService::playSequence(SoundId::Chime);
+      splashStart = now;
+    }
+    if (faded && !built && now - splashStart >= kSplashMs) {
+      built = true;
+      buildShell(cfg);
+      lv_obj_fade_out(s_splash, 250, 0);
+      lv_obj_del_delayed(s_splash, 300);
+      s_splash = nullptr;
+      Log::printf("shell: UI ready at %lu ms\n", (unsigned long)now);
+    }
+    if (built) {
+      drainQueue();
+      wakeHandling();
+      if (now - s_lastRefresh >= 1000) {
+        s_lastRefresh = now;
+        Launcher::refresh();
+      }
+    }
+    Display::tick(now);
+    feed();
+    vTaskDelay(pdMS_TO_TICKS(ms < 5 ? (ms ? ms : 1) : 5));
+  }
+}
+
+void applyTheme(uint8_t idx) {
+  if (idx >= Theme::kCount) idx = 0;
+  Theme::apply(idx);
+  Settings::update([idx](SysSettings &s) { s.theme = idx; });
+  StatusBar::refresh();
+  Launcher::refresh();
+}
+
+void lockNow() {
+  if (s_locked && LockScreen::visible()) return;
+  if (Recents::isOpen()) Recents::close();
+  if (ControlCenter::isOpen()) ControlCenter::close();
+  if (Ui::modalOpen()) Ui::closeModal();
+  Keyboard::hide();
+  AppManager::pauseCurrent();
+  s_locked = true;
+  Daemon::setLocked(true);
+  LockScreen::show();
+}
+
+bool locked() { return s_locked; }
+
+void wake() {
+  bool wasOff = Display::screenOff();
+  Display::setScreenOff(false);
+  s_dimmed = false;
+  Display::fadeBacklight(Settings::get().bright, wasOff ? 250 : 150);
+  if (wasOff && s_locked) LockScreen::refresh();
+}
+
+void sleepScreen() {
+  Keyboard::hide();
+  s_dimmed = false;
+  Display::fadeBacklight(0, 200);
+  Display::setScreenOff(true);
+}
+
+} // namespace Shell

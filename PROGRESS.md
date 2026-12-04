@@ -1,0 +1,16 @@
+# PROGRESS
+
+| Phase | Status | Build |
+|---|---|---|
+| 0 — Environment, pins, decisions | done | — |
+| 1 — Board bring-up skeleton | done | `pio run` 0 errors / 0 own warnings |
+| 2 — Services and UI shell | done | `pio run` 0 errors / 0 own warnings, RAM 22.8 %, flash 29.7 % (1.95 MB of 6.25 MB) |
+| 3 — Logic tests (`pio test -e native`) | next | |
+| 4 — The 44 apps | pending | |
+| 5 — Hardening and stress test | pending | |
+| 6 — Final checks | pending | |
+
+## Phase 2 notes
+- Services: EventBus, SystemState, Settings/NVS, Storage (LittleFS + SD), Net (Wi-Fi, HTTPS, NTP, cache), Audio (synth, WAV, chiptunes, recorder, intercom), LED layers, Chat (ESP-NOW + UDP, calls, mail transfer), message/mail/contact stores, notifications, file jobs, daemon (alarms, reminders, timer, water, autolock, battery, heap log), first-boot content.
+- Shell: theme engine (Obsidian / Ember / Light, live switch), vector icon set, widget kit, global keyboard, toasts, status bar, home bar gestures, Recents, Control Center, lock screen with PIN, launcher in the reference style, alarm / timer / incoming-call overlays, onboarding wizard, splash, UI task with watchdog.
+- Phases 0–2 were committed together: the repository had no commits before this point.

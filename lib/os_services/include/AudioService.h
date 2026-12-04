@@ -1,0 +1,57 @@
+// AudioService — Core 0 task owning I2S + amp + codec volume. Message based:
+// the UI enqueues AudioCmd; state/level/position are published as atomics.
+// Clean (un)mute: codec muted -> I2S zeros 50 ms -> amp on -> 100 ms DAC ramp.
+#pragma once
+#include <stddef.h>
+#include <stdint.h>
+
+#include "ServiceTypes.h"
+
+namespace AudioService {
+void begin(uint8_t volume);
+void task(void *);
+
+void playTone(uint16_t freq, uint16_t ms, uint8_t vol = 100, bool square = false);
+void playDtmf(char key, uint16_t ms = 150);
+void playSequence(SoundId id);
+void loopSequence(SoundId id);    // repeats until stop() (alarm)
+void playWav(const char *path, uint32_t startByte = 0);
+void playChiptune(uint8_t track);
+void playPattern(const ChipPattern &p, bool loop);
+void startRecord(const char *path);
+void stopRecord();
+void setVolume(uint8_t pct);
+void setAlarmVolume(uint8_t pct);
+void stop();
+void pause();
+void resume();
+void seekPct(uint8_t pct);
+void micMonitor(bool on);
+void keyClick();                  // honours the key-click setting
+void callStart();
+void callTalk(bool talking);
+void callFrame(const uint8_t *mulaw160);
+void callEnd();
+
+AudioPlayState state();
+bool mainActive();                // WAV / chiptune / pattern playing or paused
+uint32_t positionMs();
+uint32_t durationMs();
+uint8_t outputLevel();            // 0..100
+uint8_t inputLevel();             // 0..100 (mic)
+uint32_t recordedMs();
+uint8_t volume();
+int chiptuneCount();
+const char *chiptuneName(int idx);
+int8_t patternStep();             // current sequencer step (-1 if not playing)
+
+// WAV header probe (any task; takes the FS lock)
+struct WavInfo {
+  uint32_t rate;
+  uint16_t channels;
+  uint16_t bits;
+  uint32_t dataOffset;
+  uint32_t dataBytes;
+};
+bool probeWav(const char *path, WavInfo &out);
+} // namespace AudioService

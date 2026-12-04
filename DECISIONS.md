@@ -1,0 +1,38 @@
+# DECISIONS
+
+One line per autonomous decision: decision — reason.
+
+## Phase 0 — environment
+- Platform pinned to pioarduino `55.03.39` (arduino-esp32 3.3.9, ESP-IDF 5.5.4) — already installed locally and is the current pioarduino stable; pinning makes builds reproducible.
+- Pin map cross-checked against the LCDWIKI "3.5inch IPS ESP32-S3 Specification V1.0" PDF (CR2025-MI6872): identical to §1.2 (LCD 10/12/11/13/14/9, BL 41, touch 38/39/48/47 @0x55, LED 40, SD 5/4/6/7/2/3, BAT 8, AMP 1, I2S 17/18/15/21/16).
+- No `vendor/lcdwiki/` folder present — panel init uses source #2 (Espressif `esp_lcd_st77922` `vendor_specific_init_default`, sparse-cloned from esp-iot-solution master).
+- The Espressif default table targets a 532x300 panel (CASET 0..0x213, RASET 0..0x12B); its CASET/RASET are replaced by 0..319 / 0..479 — this board is 320x480 and the window must match the framebuffer.
+- Two panel init variants are compiled in (`LCD_INIT_VARIANT` 0 = Espressif vendor table, 1 = minimal OTP-default sequence); the active one can be overridden from About & Help or by pressing BOOT 3x during the splash, stored in NVS `sys/lcdvar` — the vendor table is tuned for a different glass, so a no-flash fallback is needed.
+- Display knobs `LCD_INVERT`, `LCD_BGR` and byte swap are compile-time defaults that About & Help can toggle live and persist (NVS `sys/inv`, `sys/bgr`, `sys/swap`) — lets the user fix colours without rebuilding; the macros stay the source of the defaults.
+- Touch protocol: register-map table with FocalTech (prompt default) and Sitronix ST16xx (address 0x55 is the Sitronix ST1633/ST1615 family's address and the panel driver is Sitronix) candidates; a map is rejected after 20 consecutive invalid reads, where "INT asserted but zero valid points" also counts as invalid — otherwise a wrong map that always reports 0 touches would never be rejected.
+- The validated touch map index is persisted in NVS `sys/tmap` so later boots start on the working map.
+- HTTPS uses ESP-IDF `esp_http_client` with `esp_crt_bundle_attach` (sdkconfig has `CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_FULL=1`) — verified TLS with the built-in Mozilla CA bundle, native redirect handling and timeouts.
+- ESP-NOW send callback signature is derived from `esp_now_send_cb_t` via a template trait — works on IDF 5.x before and after the `wifi_tx_info_t` change without version-specific code paths.
+- ES8311 coefficients: all supported rates run MCLK = 256 x fs, for which the esp-bsp coefficient table row is identical (pre_div 1, mult x1, adc/dac div 1, lrck 0x00FF, bclk div 4, osr 0x10) — so rate changes only reconfigure I2S.
+- No host C/C++ compiler is installed on this machine (no gcc/g++/clang); see Phase 3 entry for how `pio test -e native` is handled.
+
+## Phase 2 — services and shell
+- `__int128` is unavailable on Xtensa: `percentOfCents` splits cents into a multiple of 10000 plus remainder so every product fits in int64 — same rounding, no overflow for realistic amounts.
+- `-Wall -Wextra` added to every own library's `library.json` — `build_src_flags` only covers `src/`, and the 0-warning rule applies to all own code.
+- Wi-Fi "off" disconnects from the AP and stops auto-join but keeps the radio in STA mode — ESP-NOW (Messages, Phone intercom, Mail between devices) must keep working without an access point.
+- ESP-NOW peers are added with channel 0 (follow the home channel); while unassociated the radio sits on channel 1 so unassociated devices meet.
+- Mail between devices is stop-and-wait chunked transfer (200 B over ESP-NOW, 1000 B over UDP 4211), each chunk acked and retried 3x, 64-chunk cap — simple, bounded memory, survives packet loss.
+- Intercom is half-duplex push-to-talk — the speaker and mic sit centimetres apart with no echo canceller; full duplex would howl.
+- Chiptune tracks are generated at runtime from original chord progressions and a seeded motif generator — 4 original songs in a few hundred bytes, no third-party music.
+- Bundled books are fresh retellings of Aesop (public domain) plus an original story; pictures are procedurally generated BMPs; the WAV is a generated arpeggio — no third-party assets.
+- Launcher visual design follows the user's reference photo instead of §5.1's tile geometry: charcoal background, a 50 px header (big clock, status subtitle, round lock button), a 3x4 grid of 56 px rounded-square tiles with the label under the tile (73 px rows), 12 px page dots and a 78 px dock — 50+292+12+78 = 432 px; per the user's request, no wordmark or logo.
+- Accent tiles follow the reference's orange/slate rhythm (slots 0, 3, 5, 8, 11 of every page) — slot 0 keeps §5.2's featured apps (Phone, Maps, Convert, Metro Run) accented.
+- Theme 1 is named "Ember" (orange-on-charcoal, the reference look) rather than the prompt's "Schematik Classic" name — the user asked for the Schematik logo to be removed, and the name is third-party branding.
+- Settings (NVS) are loaded before the panel and touch init, ahead of §3's step 8 — the stored panel variant, inversion, byte swap and touch map must be known when the hardware is configured; NVS needs no file system.
+- The UI task owns the splash, the backlight fade-in and the boot chime — they need LVGL, so they run on the UI task after it starts rather than in `setup()`.
+- The task watchdog is (re)configured from the UI task with an 8 s timeout and no idle-task watch — a TLS handshake on Core 0 may legitimately hog the CPU for seconds; the UI task itself is watched.
+- An incoming intercom call shows on `lv_layer_sys()` above the lock screen; accepting while locked opens the call view with home/back gestures disabled and relocks when the call ends — answering must not require unlocking, but it must not unlock the phone either.
+- Control Center does not open while locked — its notification list and quick actions would otherwise bypass the PIN.
+- Long-press on a launcher tile shows the §5.5 info toast (name + description).
+- Onboarding stores only the weather city name and clears any saved coordinates; the Weather app geocodes the name on its first open — the wizard may run offline.
+- The app table (`AppRegistry`) is checked at compile time: 44 entries, AppId order, and (from the end of Phase 4) a factory for every app via `OS_REQUIRE_ALL_FACTORIES`.

@@ -1,0 +1,2 @@
+{ "name": "es3c35p_hal", "version": "1.0.0", "frameworks": "arduino", "platforms": "espressif32",
+  "build": { "includeDir": "include", "srcDir": "src", "flags": ["-Wall", "-Wextra"] } }

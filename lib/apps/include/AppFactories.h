@@ -1,0 +1,56 @@
+// AppFactories — one factory per app. Each app's factory is listed here as
+// soon as the app exists; OS_REQUIRE_ALL_FACTORIES turns a missing one into a
+// compile error (set once all 44 apps are in, end of Phase 4).
+#pragma once
+#include "AppBase.h"
+
+#ifndef OS_REQUIRE_ALL_FACTORIES
+#define OS_REQUIRE_ALL_FACTORIES 0
+#endif
+
+#define OS_FACTORY(ID) OS_FACTORY_##ID
+
+#define OS_FACTORY_Phone nullptr
+#define OS_FACTORY_Messages nullptr
+#define OS_FACTORY_Weather nullptr
+#define OS_FACTORY_News nullptr
+#define OS_FACTORY_Clock nullptr
+#define OS_FACTORY_Calculator nullptr
+#define OS_FACTORY_Notes nullptr
+#define OS_FACTORY_Files nullptr
+#define OS_FACTORY_Calendar nullptr
+#define OS_FACTORY_Contacts nullptr
+#define OS_FACTORY_Mail nullptr
+#define OS_FACTORY_Browser nullptr
+#define OS_FACTORY_Maps nullptr
+#define OS_FACTORY_Tasks nullptr
+#define OS_FACTORY_Reminders nullptr
+#define OS_FACTORY_Journal nullptr
+#define OS_FACTORY_Shopping nullptr
+#define OS_FACTORY_Habits nullptr
+#define OS_FACTORY_Water nullptr
+#define OS_FACTORY_Breathe nullptr
+#define OS_FACTORY_Wallet nullptr
+#define OS_FACTORY_Books nullptr
+#define OS_FACTORY_Compass nullptr
+#define OS_FACTORY_Bookmarks nullptr
+#define OS_FACTORY_Convert nullptr
+#define OS_FACTORY_TipSplit nullptr
+#define OS_FACTORY_Percent nullptr
+#define OS_FACTORY_Password nullptr
+#define OS_FACTORY_Morse nullptr
+#define OS_FACTORY_Binary nullptr
+#define OS_FACTORY_Colors nullptr
+#define OS_FACTORY_Flashlight nullptr
+#define OS_FACTORY_Dice nullptr
+#define OS_FACTORY_Coin nullptr
+#define OS_FACTORY_Random nullptr
+#define OS_FACTORY_Multiply nullptr
+#define OS_FACTORY_MetroRun nullptr
+#define OS_FACTORY_Reaction nullptr
+#define OS_FACTORY_Game2048 nullptr
+#define OS_FACTORY_Music nullptr
+#define OS_FACTORY_Photos nullptr
+#define OS_FACTORY_Camera nullptr
+#define OS_FACTORY_Settings nullptr
+#define OS_FACTORY_About nullptr
