@@ -26,6 +26,7 @@ AppBase *createBreatheApp();
 AppBase *createCoinApp();
 AppBase *createRandomApp();
 AppBase *createMultiplyApp();
+AppBase *createMailApp();
 AppBase *createMessagesApp();
 AppBase *createPhoneApp();
 AppBase *createBrowserApp();
@@ -54,7 +55,7 @@ AppBase *createWalletApp();
 #define OS_FACTORY_Files nullptr
 #define OS_FACTORY_Calendar (&createCalendarApp)
 #define OS_FACTORY_Contacts (&createContactsApp)
-#define OS_FACTORY_Mail nullptr
+#define OS_FACTORY_Mail (&createMailApp)
 #define OS_FACTORY_Browser (&createBrowserApp)
 #define OS_FACTORY_Maps nullptr
 #define OS_FACTORY_Tasks (&createTasksApp)
