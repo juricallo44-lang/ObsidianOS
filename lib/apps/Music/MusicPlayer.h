@@ -1,0 +1,50 @@
+// MusicPlayer — the background music player: a play queue over MusicLibrary
+// track ids that keeps advancing after the Music app is closed, with repeat,
+// shuffle, play-next / add-to-queue and a sleep timer that fades the volume out
+// before pausing. Repeat, shuffle and fade are kept in NVS (music/*).
+// UI task only; a 300 ms LVGL timer drives it (and MusicLib::poll).
+#pragma once
+#include <stdint.h>
+
+#include "os_logic/playqueue.h"
+
+namespace MusicPlayer {
+
+void begin(); // idempotent
+
+void playIds(const uint16_t *ids, int n, int start, bool shuffle);
+bool playPath(const char *path); // any MP3/WAV file; false when it can't be played
+void playNext(int id);
+void addToQueue(int id);
+void togglePlay();
+void next();
+void prev(); // restarts the track when more than 3 s in
+void jump(int queuePos);
+void stop();
+void release(); // something else (chiptune, a recording) takes the speaker: stop driving it
+
+bool active();   // the queue drives the audio engine
+bool playing();  // active and not paused
+int current();   // track id or -1
+const oslogic::PlayQueue &queue();
+bool queueRemove(int pos);
+bool queueMove(int from, int to);
+void queueClearUpcoming();
+
+oslogic::Repeat repeat();
+void setRepeat(oslogic::Repeat r);
+bool shuffle();
+void setShuffle(bool on); // turning it on shuffles what is still to come
+
+void setSleepMinutes(uint32_t minutes); // 0 = off
+void setSleepEndOfTrack();
+bool sleepOn();
+bool sleepEndOfTrack();
+uint32_t sleepLeftMs();
+uint32_t sleepMinutes(); // the chosen length (0 for off or end of track)
+bool fade();
+void setFade(bool on);
+
+uint32_t changes(); // bumps when the current track or the queue changes
+
+} // namespace MusicPlayer
