@@ -788,6 +788,7 @@ void handleCmd(const UiCmd &c, uint32_t now) {
       s_lastFrameAt = 0;
       s_lastStartTx = 0;
       s_lastQr[0] = 0;
+      s_uiPending = false; // a frame posted to an earlier viewer is never answered
       lock();
       s_stats = CameraLink::Stats{};
       unlock();

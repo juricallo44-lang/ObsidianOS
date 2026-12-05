@@ -6,12 +6,14 @@
 
 #include "AppKit.h"
 #include "AppManager.h"
+#include "CameraLink.h"
 #include "MessageStores.h"
 #include "NetService.h"
 #include "Settings.h"
 #include "SystemState.h"
 #include "TimeService.h"
 #include "Toast.h"
+#include "os_logic/qr.h"
 
 namespace {
 constexpr lv_coord_t kQrSize = 220;
@@ -30,6 +32,11 @@ void appendEscaped(char *out, size_t cap, const char *val) {
   out[n] = 0;
 }
 
+void wipeStr(char *p, size_t n) { // Wi-Fi passwords from QR codes do not linger in memory
+  volatile char *v = p;
+  while (n--) *v++ = 0;
+}
+
 void mecardField(char *out, size_t cap, const char *key, const char *val) {
   if (!val || !val[0]) return;
   strlcat(out, key, cap);
@@ -45,9 +52,12 @@ public:
 
   void onCreate(lv_obj_t *root, const Intent &in) override {
     Ui::header(root, "Camera / QR");
-    lv_obj_t *body = Ui::body(root);
+    body_ = Ui::body(root);
+    lv_obj_t *body = body_;
     lv_obj_clear_flag(body, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_style_pad_bottom(body, 4, 0);
+    bodyPadH_ = lv_obj_get_style_pad_left(body, LV_PART_MAIN);
+    qrOn_ = Settings::getInt("camera", "qr", 0) == 1;
     tab_ = Settings::getInt("camera", "tab", 0) == 1 ? 1 : 0;
     tabs_ = Ui::tabs(
         body, kTabNames, 2, tab_,
@@ -73,7 +83,38 @@ public:
 
   void onIntent(const Intent &in) override { handleIntent(in); }
 
-  void onDestroy() override { lv_anim_del(this, nullptr); }
+  void onDestroy() override {
+    lv_anim_del(this, nullptr);
+    leaveViewfinder(false);
+  }
+
+  void onPause() override {
+    if (!viewing_) return;
+    CameraLink::setQrScan(false);
+    CameraLink::setViewing(false);
+    viewing_ = false;
+  }
+
+  void onResume() override {
+    if (tab_ != 1 || !preview_ || viewing_) return;
+    CameraLink::setViewing(true);
+    if (qrOn_) CameraLink::setQrScan(true);
+    viewing_ = true;
+    refreshState();
+  }
+
+  void onEvent(const UiEvent &ev) override {
+    switch (ev.type) {
+    case EventType::CamFrame:
+      if (viewing_) onFrame((int)ev.i0, (int)(ev.i1 & 0xFFFF), (int)((uint32_t)ev.i1 >> 16));
+      else CameraLink::frameShown((int)ev.i0);
+      break;
+    case EventType::CamState: refreshState(); break;
+    case EventType::CamQr: onQr(static_cast<const char *>(ev.payload)); break;
+    case EventType::CamSnapshot: onSnapshot(ev.i0 == 1, static_cast<const CameraLink::Snapshot *>(ev.payload)); break;
+    default: break;
+    }
+  }
 
 private:
   lv_obj_t *tabs_ = nullptr;
@@ -95,7 +136,24 @@ private:
   } pctx_[ContactsStore::kMax] = {};
   char payload_[kPayloadMax] = {0};
   char pendingCard_[256] = {0};
-  lv_obj_t *scanLine_ = nullptr;
+  // viewfinder
+  lv_obj_t *body_ = nullptr;
+  lv_coord_t bodyPadH_ = 12;
+  lv_obj_t *preview_ = nullptr, *img_ = nullptr, *stateLbl_ = nullptr, *infoLbl_ = nullptr, *qrBadge_ = nullptr;
+  lv_obj_t *thumb_ = nullptr, *shutter_ = nullptr, *qrBtn_ = nullptr;
+  lv_timer_t *statsTimer_ = nullptr;
+  bool viewing_ = false, haveFrame_ = false, capturing_ = false, qrOn_ = false;
+  lv_img_dsc_t frameDsc_ = {};
+  lv_img_dsc_t thumbDsc_ = {};
+  uint16_t thumbPx_[CameraLink::kThumbW * CameraLink::kThumbH] = {};
+  uint16_t thumbW_ = 0, thumbH_ = 0;
+  char lastPhoto_[96] = {0};
+  char qrText_[301] = {0};
+  CameraLink::NodeInfo nodes_[CameraLink::kMaxNodes] = {};
+  int nodeN_ = 0, nodeSel_ = -1;
+  Ctx nctx_[CameraLink::kMaxNodes] = {};
+  char opt_[3][48] = {};
+  const char *optPtr_[3] = {};
 
   void handleIntent(const Intent &in) {
     if (!intentIs(in, "mecard") || !in.str[0]) return;
@@ -110,8 +168,9 @@ private:
 
   void showTab() {
     lv_anim_del(this, nullptr);
+    leaveViewfinder();
     lv_obj_clean(page_);
-    form_ = in1_ = in2_ = sec_ = frame_ = qr_ = caption_ = scanLine_ = nullptr;
+    form_ = in1_ = in2_ = sec_ = frame_ = qr_ = caption_ = nullptr;
     if (tab_ == 0) buildGenerator();
     else buildViewfinder();
   }
@@ -360,62 +419,371 @@ private:
     }
   }
 
-  // ------------------------------------------------------------ viewfinder
+  // ------------------------------------------------------------ viewfinder (camera node over ESP-NOW)
   void buildViewfinder() {
-    lv_obj_t *box = Ui::plain(page_);
-    lv_obj_set_size(box, 260, 260);
-    lv_obj_set_style_bg_color(box, lv_color_hex(0x050507), 0);
-    lv_obj_set_style_bg_opa(box, LV_OPA_COVER, 0);
-    lv_obj_set_style_radius(box, 12, 0);
-    lv_obj_set_style_align(box, LV_ALIGN_CENTER, 0);
-    lv_obj_clear_flag(box, LV_OBJ_FLAG_SCROLLABLE);
-    // corner brackets
-    const lv_coord_t L = 44, T = 4, M = 22;
-    struct Seg {
-      lv_coord_t x, y, w, h;
-    } segs[8] = {{M, M, L, T}, {M, M, T, L}, {260 - M - L, M, L, T}, {260 - M - T, M, T, L},
-                 {M, 260 - M - T, L, T}, {M, 260 - M - L, T, L}, {260 - M - L, 260 - M - T, L, T}, {260 - M - T, 260 - M - L, T, L}};
-    for (const Seg &s : segs) {
-      lv_obj_t *o = Ui::plain(box);
-      lv_obj_set_pos(o, s.x, s.y);
-      lv_obj_set_size(o, s.w, s.h);
-      lv_obj_set_style_bg_color(o, Theme::pal().accent, 0);
-      lv_obj_set_style_bg_opa(o, LV_OPA_COVER, 0);
-      lv_obj_set_style_radius(o, 2, 0);
+    // the preview uses the full 320 px width
+    lv_obj_set_style_pad_hor(body_, 0, 0);
+    lv_obj_set_style_pad_row(page_, 6, 0);
+    preview_ = Ui::plain(page_);
+    lv_obj_set_size(preview_, CameraLink::kFrameW, CameraLink::kFrameH);
+    lv_obj_set_style_bg_color(preview_, lv_color_hex(0x050507), 0);
+    lv_obj_set_style_bg_opa(preview_, LV_OPA_COVER, 0);
+    lv_obj_clear_flag(preview_, LV_OBJ_FLAG_SCROLLABLE);
+    img_ = lv_img_create(preview_);
+    lv_img_set_antialias(img_, false);
+    lv_obj_center(img_);
+    lv_obj_add_flag(img_, LV_OBJ_FLAG_HIDDEN);
+    stateLbl_ = Ui::label(preview_, "", Theme::muted());
+    lv_label_set_long_mode(stateLbl_, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(stateLbl_, CameraLink::kFrameW - 40);
+    lv_obj_set_style_text_align(stateLbl_, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_center(stateLbl_);
+    // name, frame rate and signal over the top of the picture
+    infoLbl_ = lv_label_create(preview_);
+    lv_obj_set_style_text_font(infoLbl_, Theme::font12(), 0);
+    lv_obj_set_style_text_color(infoLbl_, lv_color_white(), 0);
+    lv_obj_set_style_bg_color(infoLbl_, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(infoLbl_, LV_OPA_50, 0);
+    lv_obj_set_style_pad_hor(infoLbl_, 6, 0);
+    lv_obj_set_style_pad_ver(infoLbl_, 2, 0);
+    lv_obj_set_style_radius(infoLbl_, 4, 0);
+    lv_obj_align(infoLbl_, LV_ALIGN_TOP_LEFT, 6, 6);
+    lv_label_set_text(infoLbl_, "");
+    lv_obj_add_flag(infoLbl_, LV_OBJ_FLAG_HIDDEN);
+    qrBadge_ = lv_label_create(preview_);
+    lv_obj_set_style_text_font(qrBadge_, Theme::font12(), 0);
+    lv_obj_set_style_text_color(qrBadge_, lv_color_white(), 0);
+    lv_obj_set_style_bg_color(qrBadge_, Theme::pal().accent, 0);
+    lv_obj_set_style_bg_opa(qrBadge_, LV_OPA_COVER, 0);
+    lv_obj_set_style_pad_hor(qrBadge_, 6, 0);
+    lv_obj_set_style_pad_ver(qrBadge_, 2, 0);
+    lv_obj_set_style_radius(qrBadge_, 4, 0);
+    lv_label_set_text(qrBadge_, "Scanning for QR codes");
+    lv_obj_align(qrBadge_, LV_ALIGN_BOTTOM_MID, 0, -6);
+    lv_obj_add_flag(qrBadge_, LV_OBJ_FLAG_HIDDEN);
+
+    // controls: last photo, nodes, capture, QR, options
+    lv_obj_t *r = Ui::row(page_, 8);
+    lv_obj_set_width(r, lv_pct(100));
+    lv_obj_set_style_pad_hor(r, 10, 0);
+    lv_obj_set_flex_align(r, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    thumb_ = lv_img_create(r);
+    lv_obj_set_size(thumb_, 48, 36);
+    lv_img_set_size_mode(thumb_, LV_IMG_SIZE_MODE_REAL);
+    lv_obj_set_style_bg_color(thumb_, Theme::pal().tile, 0);
+    lv_obj_set_style_bg_opa(thumb_, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(thumb_, 6, 0);
+    lv_obj_set_style_clip_corner(thumb_, true, 0);
+    lv_obj_add_flag(thumb_, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(
+        thumb_, [](lv_event_t *e) { static_cast<CameraApp *>(lv_event_get_user_data(e))->openLastPhoto(); },
+        LV_EVENT_CLICKED, this);
+    showThumb();
+    Ui::iconButton(r, LV_SYMBOL_LIST, [](void *ud) { static_cast<CameraApp *>(ud)->showNodes(); }, this, 40);
+    shutter_ = Ui::button(r, LV_SYMBOL_IMAGE " Capture", true,
+                          [](void *ud) { static_cast<CameraApp *>(ud)->capture(); }, this);
+    lv_obj_set_flex_grow(shutter_, 1);
+    qrBtn_ = Ui::button(r, "QR", qrOn_, [](void *ud) { static_cast<CameraApp *>(ud)->toggleQr(); }, this);
+    Ui::iconButton(r, LV_SYMBOL_SETTINGS, [](void *ud) { static_cast<CameraApp *>(ud)->showOptions(); }, this, 40);
+
+    CameraLink::setViewing(true);
+    viewing_ = true;
+    if (qrOn_) CameraLink::setQrScan(true);
+    if (qrOn_) lv_obj_clear_flag(qrBadge_, LV_OBJ_FLAG_HIDDEN);
+    if (!statsTimer_)
+      statsTimer_ = lv_timer_create([](lv_timer_t *t) { static_cast<CameraApp *>(t->user_data)->refreshState(); },
+                                    1000, this);
+    refreshState();
+  }
+
+  void leaveViewfinder(bool restoreLayout = true) {
+    if (viewing_) {
+      CameraLink::setQrScan(false);
+      CameraLink::setViewing(false);
+      viewing_ = false;
     }
-    scanLine_ = Ui::plain(box);
-    lv_obj_set_size(scanLine_, 260 - 2 * M - 8, 2);
-    lv_obj_set_x(scanLine_, M + 4);
-    lv_obj_set_style_bg_color(scanLine_, Theme::pal().accent, 0);
-    lv_obj_set_style_bg_opa(scanLine_, LV_OPA_70, 0);
-    lv_anim_t a;
-    lv_anim_init(&a);
-    lv_anim_set_var(&a, this);
-    lv_anim_set_exec_cb(&a, [](void *var, int32_t v) {
-      auto *self = static_cast<CameraApp *>(var);
-      if (self->scanLine_) lv_obj_set_y(self->scanLine_, (lv_coord_t)v);
-    });
-    lv_anim_set_values(&a, M + 6, 260 - M - 8);
-    lv_anim_set_time(&a, 1600);
-    lv_anim_set_playback_time(&a, 1600);
-    lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
-    lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
-    lv_anim_start(&a);
-    lv_obj_t *n = Ui::label(box, "No camera", Theme::muted());
-    lv_obj_center(n);
-    lv_obj_t *c = Ui::card(page_);
-    lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_style_pad_row(c, 8, 0);
-    Ui::labelWrap(c, "No camera on this board - use generator mode. Codes made here can be scanned by any phone camera.");
-    Ui::button(c, "Open generator", true,
-               [](void *ud) {
-                 auto *self = static_cast<CameraApp *>(ud);
-                 self->tab_ = 0;
-                 Settings::setInt("camera", "tab", 0);
-                 Ui::tabsSelect(self->tabs_, 0);
-                 self->showTab();
-               },
-               this);
+    if (statsTimer_) lv_timer_del(statsTimer_);
+    statsTimer_ = nullptr;
+    preview_ = img_ = stateLbl_ = infoLbl_ = qrBadge_ = thumb_ = shutter_ = qrBtn_ = nullptr;
+    haveFrame_ = false;
+    if (restoreLayout && body_) {
+      lv_obj_set_style_pad_hor(body_, bodyPadH_, 0);
+      lv_obj_set_style_pad_row(page_, 8, 0);
+    }
+  }
+
+  void refreshState() {
+    if (!stateLbl_) return;
+    CameraLink::State st = CameraLink::state();
+    char name[17];
+    CameraLink::activeName(name);
+    char t[96] = "";
+    switch (st) {
+    case CameraLink::State::Idle:
+    case CameraLink::State::Searching: strlcpy(t, "Searching for camera nodes...", sizeof(t)); break;
+    case CameraLink::State::NoNodes: {
+      CameraLink::NodeInfo n[CameraLink::kMaxNodes];
+      int cnt = CameraLink::nodes(n, CameraLink::kMaxNodes);
+      bool stranger = false;
+      for (int i = 0; i < cnt; ++i) stranger |= !n[i].trusted && n[i].nearby;
+      strlcpy(t, stranger ? "Camera node nearby. Tap " LV_SYMBOL_LIST " to pair it."
+                          : "No camera node found.\nPower one on nearby.",
+              sizeof(t));
+      break;
+    }
+    case CameraLink::State::Pairing: strlcpy(t, "Pairing...", sizeof(t)); break;
+    case CameraLink::State::Connecting: snprintf(t, sizeof(t), "Connecting%s%s...", name[0] ? " to " : "", name); break;
+    case CameraLink::State::Connected: snprintf(t, sizeof(t), "Connected to %s", name); break;
+    case CameraLink::State::Busy: snprintf(t, sizeof(t), "%s is streaming to another device", name[0] ? name : "The node"); break;
+    }
+    bool live = st == CameraLink::State::Connected && haveFrame_;
+    lv_label_set_text(stateLbl_, t);
+    if (live) {
+      lv_obj_add_flag(stateLbl_, LV_OBJ_FLAG_HIDDEN);
+      CameraLink::Stats s = CameraLink::stats();
+      char info[64];
+      snprintf(info, sizeof(info), "%s  %.1f fps  %d dBm", name, (double)s.fps, (int)s.rssi);
+      lv_label_set_text(infoLbl_, info);
+      lv_obj_clear_flag(infoLbl_, LV_OBJ_FLAG_HIDDEN);
+    } else {
+      lv_obj_clear_flag(stateLbl_, LV_OBJ_FLAG_HIDDEN);
+      lv_obj_add_flag(infoLbl_, LV_OBJ_FLAG_HIDDEN);
+      lv_obj_add_flag(img_, LV_OBJ_FLAG_HIDDEN);
+      haveFrame_ = false;
+    }
+  }
+
+  void onFrame(int idx, int w, int h) {
+    const uint16_t *px = CameraLink::frameBuffer(idx);
+    if (!img_ || !px || w <= 0 || h <= 0 || w > CameraLink::kFrameW || h > CameraLink::kFrameH) {
+      CameraLink::frameShown(idx); // not drawn: the link may reuse the other buffer
+      return;
+    }
+    frameDsc_.header.always_zero = 0;
+    frameDsc_.header.cf = LV_IMG_CF_TRUE_COLOR;
+    frameDsc_.header.w = (uint32_t)w;
+    frameDsc_.header.h = (uint32_t)h;
+    frameDsc_.data_size = (uint32_t)w * (uint32_t)h * 2;
+    frameDsc_.data = reinterpret_cast<const uint8_t *>(px);
+    lv_img_cache_invalidate_src(&frameDsc_);
+    lv_img_set_src(img_, &frameDsc_);
+    lv_img_set_zoom(img_, w <= CameraLink::kFrameW / 2 ? 512 : 256); // 160x120 is shown doubled
+    lv_obj_center(img_);
+    lv_obj_invalidate(img_);
+    CameraLink::frameShown(idx);
+    if (!haveFrame_) {
+      haveFrame_ = true;
+      lv_obj_clear_flag(img_, LV_OBJ_FLAG_HIDDEN);
+      refreshState();
+    }
+  }
+
+  // ---- capture
+  void capture() {
+    if (CameraLink::state() != CameraLink::State::Connected) {
+      Toast::info("Connect a camera node first");
+      return;
+    }
+    if (capturing_) return;
+    capturing_ = true;
+    if (shutter_) Ui::setButtonText(shutter_, "Saving...");
+    CameraLink::snapshot();
+  }
+
+  void onSnapshot(bool ok, const CameraLink::Snapshot *s) {
+    capturing_ = false;
+    if (shutter_) Ui::setButtonText(shutter_, LV_SYMBOL_IMAGE " Capture");
+    if (!ok || !s) {
+      Toast::error("The photo could not be taken");
+      return;
+    }
+    strlcpy(lastPhoto_, s->path, sizeof(lastPhoto_));
+    if (s->w && s->h && s->w <= CameraLink::kThumbW && s->h <= CameraLink::kThumbH) {
+      memcpy(thumbPx_, s->px, (size_t)s->w * s->h * 2);
+      thumbW_ = s->w;
+      thumbH_ = s->h;
+    }
+    showThumb();
+    char t[128];
+    snprintf(t, sizeof(t), "Photo saved to %s", s->path);
+    Toast::success(t);
+  }
+
+  void showThumb() {
+    if (!thumb_ || !thumbW_) return;
+    thumbDsc_.header.always_zero = 0;
+    thumbDsc_.header.cf = LV_IMG_CF_TRUE_COLOR;
+    thumbDsc_.header.w = thumbW_;
+    thumbDsc_.header.h = thumbH_;
+    thumbDsc_.data_size = (uint32_t)thumbW_ * thumbH_ * 2;
+    thumbDsc_.data = reinterpret_cast<const uint8_t *>(thumbPx_);
+    lv_img_cache_invalidate_src(&thumbDsc_);
+    lv_img_set_src(thumb_, &thumbDsc_);
+    lv_img_set_zoom(thumb_, (uint16_t)(256 * 48 / thumbW_));
+  }
+
+  void openLastPhoto() {
+    if (!lastPhoto_[0]) {
+      Toast::info("Photos you take appear here");
+      return;
+    }
+    AppManager::launch(AppId::Photos, makeIntent("open_path", lastPhoto_));
+  }
+
+  // ---- QR codes from the stream
+  void toggleQr() {
+    qrOn_ = !qrOn_;
+    Settings::setInt("camera", "qr", qrOn_ ? 1 : 0);
+    CameraLink::setQrScan(qrOn_);
+    if (qrBtn_) Ui::styleAsAccent(qrBtn_, qrOn_);
+    if (qrBadge_) {
+      if (qrOn_) lv_obj_clear_flag(qrBadge_, LV_OBJ_FLAG_HIDDEN);
+      else lv_obj_add_flag(qrBadge_, LV_OBJ_FLAG_HIDDEN);
+    }
+    Toast::info(qrOn_ ? "Point the camera at a QR code" : "QR scanning off");
+  }
+
+  void onQr(const char *text) {
+    if (!text || !text[0] || !viewing_ || Ui::modalOpen()) return;
+    strlcpy(qrText_, text, sizeof(qrText_));
+    char msg[200];
+    switch (oslogic::qrClassify(qrText_)) {
+    case oslogic::QrKind::Url:
+      Ui::confirm("Open link?", qrText_, "Open",
+                  [](void *ud) {
+                    auto *self = static_cast<CameraApp *>(ud);
+                    AppManager::launch(AppId::Browser, makeIntent("open_url", self->qrText_));
+                  },
+                  this);
+      break;
+    case oslogic::QrKind::Wifi: {
+      oslogic::QrWifi w;
+      if (!oslogic::qrParseWifi(qrText_, w) || !w.ssid[0]) return;
+      snprintf(msg, sizeof(msg), "Network \"%s\"%s", w.ssid, w.pass[0] ? ", password included" : ", open");
+      Ui::confirm("Join Wi-Fi?", msg, "Join",
+                  [](void *ud) {
+                    auto *self = static_cast<CameraApp *>(ud);
+                    oslogic::QrWifi wf;
+                    if (!oslogic::qrParseWifi(self->qrText_, wf)) return;
+                    NetService::connect(wf.ssid, wf.pass);
+                    wipeStr(wf.pass, sizeof(wf.pass));
+                    AppManager::launch(AppId::Settings, makeIntent("page", "wifi"));
+                  },
+                  this);
+      wipeStr(w.pass, sizeof(w.pass));
+      break;
+    }
+    case oslogic::QrKind::Contact: {
+      oslogic::QrContact c;
+      if (!oslogic::qrParseContact(qrText_, c)) return;
+      snprintf(msg, sizeof(msg), "%s\n%s", c.name[0] ? c.name : "(no name)", c.phone[0] ? c.phone : c.email);
+      Ui::confirm("Add contact?", msg, "Add",
+                  [](void *ud) {
+                    auto *self = static_cast<CameraApp *>(ud);
+                    oslogic::QrContact ct;
+                    if (!oslogic::qrParseContact(self->qrText_, ct)) return;
+                    if (ct.phone[0]) {
+                      AppManager::launch(AppId::Contacts, makeIntent("add", ct.phone));
+                    } else { // no number to add: keep the card as a note
+                      char note[256];
+                      snprintf(note, sizeof(note), "%s\n%s\n%s", ct.name[0] ? ct.name : "Contact", ct.email, ct.note);
+                      AppManager::launch(AppId::Notes, makeIntent("create", note));
+                    }
+                  },
+                  this);
+      break;
+    }
+    default:
+      Ui::confirm("Text in QR code", qrText_, "Save as note",
+                  [](void *ud) {
+                    auto *self = static_cast<CameraApp *>(ud);
+                    AppManager::launch(AppId::Notes, makeIntent("create", self->qrText_));
+                  },
+                  this);
+      break;
+    }
+  }
+
+  // ---- nodes sheet
+  void showNodes() {
+    nodeN_ = CameraLink::nodes(nodes_, CameraLink::kMaxNodes);
+    lv_obj_t *col = Ui::sheet("Camera nodes", 380);
+    if (!nodeN_) {
+      Ui::emptyState(col, IconId::Camera, "No camera nodes nearby. Power one on within a few metres.");
+      return;
+    }
+    for (int i = 0; i < nodeN_; ++i) {
+      const CameraLink::NodeInfo &n = nodes_[i];
+      char sub[64];
+      if (n.trusted) {
+        if (n.linked && n.busy) strlcpy(sub, "Paired - streaming to another device", sizeof(sub));
+        else if (n.linked) snprintf(sub, sizeof(sub), "Paired - connected, %d dBm", (int)n.rssi);
+        else if (n.nearby) strlcpy(sub, "Paired - in range", sizeof(sub));
+        else strlcpy(sub, "Paired - not in range", sizeof(sub));
+      } else {
+        snprintf(sub, sizeof(sub), "%s, %d dBm", n.pairable ? "New - can pair" : "New - press BOOT on it to pair",
+                 (int)n.rssi);
+      }
+      Ui::RowOpts o;
+      o.icon = IconId::Camera;
+      o.subtitle = sub;
+      o.right = n.trusted ? (n.preferred ? "In use" : "Use") : "Connect";
+      nctx_[i] = Ctx{this, i};
+      Ui::listRow(col, n.alias[0] ? n.alias : n.name, o,
+                  [](void *ud) {
+                    auto *cx = static_cast<Ctx *>(ud);
+                    cx->app->nodeTapped(cx->idx);
+                  },
+                  &nctx_[i]);
+    }
+  }
+
+  void nodeTapped(int idx) {
+    if (idx < 0 || idx >= nodeN_) return;
+    nodeSel_ = idx;
+    const CameraLink::NodeInfo &n = nodes_[idx];
+    if (!n.trusted) {
+      Ui::closeModal();
+      CameraLink::connect(n.mac); // pairs; the node confirms with a key exchange
+      return;
+    }
+    static const char *const kItems[] = {"Use this node", "Forget"};
+    Ui::actionSheet(n.alias[0] ? n.alias : n.name, kItems, 2,
+                    [](void *ud, int pick) {
+                      auto *self = static_cast<CameraApp *>(ud);
+                      if (self->nodeSel_ < 0 || self->nodeSel_ >= self->nodeN_) return;
+                      const CameraLink::NodeInfo &nd = self->nodes_[self->nodeSel_];
+                      Ui::closeAllModals();
+                      if (pick == 0) {
+                        CameraLink::connect(nd.mac);
+                      } else {
+                        CameraLink::forget(nd.mac);
+                        Toast::info("Camera node forgotten");
+                      }
+                    },
+                    this);
+  }
+
+  // ---- options
+  void showOptions() {
+    bool vf = false, mi = false;
+    CameraLink::flip(vf, mi);
+    bool small = CameraLink::qqvga();
+    snprintf(opt_[0], sizeof(opt_[0]), "Size: %s", small ? "160 x 120 (faster)" : "320 x 240");
+    snprintf(opt_[1], sizeof(opt_[1]), "Flip upside down: %s", vf ? "on" : "off");
+    snprintf(opt_[2], sizeof(opt_[2]), "Mirror: %s", mi ? "on" : "off");
+    optPtr_[0] = opt_[0];
+    optPtr_[1] = opt_[1];
+    optPtr_[2] = opt_[2];
+    Ui::actionSheet("Camera options", optPtr_, 3,
+                    [](void *, int pick) {
+                      bool v = false, m = false;
+                      CameraLink::flip(v, m);
+                      if (pick == 0) CameraLink::setResolution(!CameraLink::qqvga());
+                      else if (pick == 1) CameraLink::setFlip(!v, m);
+                      else if (pick == 2) CameraLink::setFlip(v, !m);
+                    },
+                    this);
   }
 };
 } // namespace
