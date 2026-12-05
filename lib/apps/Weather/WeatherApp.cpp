@@ -267,8 +267,17 @@ private:
         }
       }
     }
+    if (!hitCount_ && geoThenFetch_ && status != 200) {
+      // offline or server trouble: keep the stored city and look it up again
+      // on the next refresh instead of replacing it
+      geoThenFetch_ = false;
+      char m[64];
+      snprintf(m, sizeof(m), "Could not update: %s", status < 0 ? NetService::errorText(status) : "server error");
+      lv_label_set_text(status_, m);
+      return;
+    }
     if (!hitCount_) {
-      if (geoThenFetch_) { // the onboarding city could not be found: use the default
+      if (geoThenFetch_) { // the stored city is unknown to the geocoder: use the default
         Toast::warning("City not found, showing Tirana");
         choose("Tirana", 41.33f, 19.82f);
       } else {

@@ -283,7 +283,7 @@ private:
 
   // ------------------------------------------------------------ decode
   void buildDecode(lv_obj_t *p) {
-    Ui::label(p, "Tap key: short press = dot, long press = dash", Theme::small());
+    Ui::labelWrap(p, "Tap key: short press = dot, long press = dash", Theme::small());
     lv_obj_t *card = Ui::card(p);
     lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
     decText_ = Ui::labelWrap(card, "", Theme::text());

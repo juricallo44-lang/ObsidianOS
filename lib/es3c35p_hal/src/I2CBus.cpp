@@ -72,6 +72,26 @@ bool readRegs(uint8_t addr, uint8_t reg, uint8_t *buf, size_t len) {
 
 bool readReg8(uint8_t addr, uint8_t reg, uint8_t &value) { return readRegs(addr, reg, &value, 1); }
 
+bool readRegs16(uint8_t addr, uint16_t reg, uint8_t *buf, size_t len) {
+  Guard g;
+  if (!g.ok) return false;
+  Wire.beginTransmission(addr);
+  Wire.write((uint8_t)(reg >> 8));
+  Wire.write((uint8_t)(reg & 0xFF));
+  if (Wire.endTransmission(false) != 0) {
+    s_errors = s_errors + 1;
+    return false;
+  }
+  size_t got = Wire.requestFrom(addr, len);
+  if (got != len) {
+    s_errors = s_errors + 1;
+    while (Wire.available()) Wire.read();
+    return false;
+  }
+  for (size_t i = 0; i < len; ++i) buf[i] = (uint8_t)Wire.read();
+  return true;
+}
+
 int scan(uint8_t *found, int max) {
   int n = 0;
   for (uint8_t a = 0x08; a <= 0x77 && n < max; ++a) {

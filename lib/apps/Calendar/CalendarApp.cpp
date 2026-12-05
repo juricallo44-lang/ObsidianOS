@@ -35,7 +35,7 @@ public:
 
   void onCreate(lv_obj_t *root, const Intent &) override {
     struct tm now;
-    TimeService::localNow(now);
+    TimeService::displayDate(now);
     year_ = now.tm_year + 1900;
     month_ = now.tm_mon + 1;
     selDay_ = now.tm_mday;
@@ -189,8 +189,12 @@ private:
     lv_calendar_set_showed_date(cal_, (uint32_t)year_, (uint32_t)month_);
     lv_label_set_text_fmt(monthLbl_, "%s %d", TimeService::monthName(month_ - 1), year_);
     struct tm now;
-    TimeService::localNow(now);
-    lv_calendar_set_today_date(cal_, (uint32_t)(now.tm_year + 1900), (uint32_t)(now.tm_mon + 1), (uint32_t)now.tm_mday);
+    TimeService::displayDate(now);
+    // no "today" ring while the clock is unset
+    if (TimeService::valid())
+      lv_calendar_set_today_date(cal_, (uint32_t)(now.tm_year + 1900), (uint32_t)(now.tm_mon + 1), (uint32_t)now.tm_mday);
+    else
+      lv_calendar_set_today_date(cal_, 0, 1, 1);
     if (now.tm_year + 1900 == year_ && now.tm_mon + 1 == month_ && selDay_ == 1) selDay_ = now.tm_mday;
     highlight();
     showAgenda();

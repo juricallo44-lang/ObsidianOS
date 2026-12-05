@@ -54,7 +54,9 @@ void fmtSize(uint64_t b, char *out, size_t cap) {
 }
 
 void fmtDate(uint32_t t, char *out, size_t cap) {
-  if (t < 1000000000u) {
+  // before 2001 means the clock was unset; LittleFS reports 0xFFFFFFFF (2106)
+  // for entries that never had a time stamp
+  if (t < 1000000000u || t >= 4102444800u) {
     strlcpy(out, "-", cap);
     return;
   }
@@ -111,8 +113,10 @@ public:
     lv_obj_set_width(t, lv_pct(100));
     lv_obj_t *u = Ui::row(body, 8);
     lv_obj_set_flex_align(u, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    usageBar_ = Ui::progressBar(u, 120, 8);
+    usageBar_ = Ui::progressBar(u, 56, 8);
     usageLbl_ = Ui::label(u, "", Theme::small());
+    lv_label_set_long_mode(usageLbl_, LV_LABEL_LONG_DOT);
+    lv_obj_set_width(usageLbl_, 10);
     lv_obj_set_flex_grow(usageLbl_, 1);
     Ui::dropdown(
         u, "Name\nSize\nDate", sort_,
@@ -124,6 +128,7 @@ public:
         },
         this);
     crumbs_ = Ui::row(body, 2);
+    lv_obj_add_flag(crumbs_, LV_OBJ_FLAG_CLICKABLE); // drag-scrollable from its gaps too
     lv_obj_add_flag(crumbs_, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_scroll_dir(crumbs_, LV_DIR_HOR);
     lv_obj_set_scrollbar_mode(crumbs_, LV_SCROLLBAR_MODE_OFF);

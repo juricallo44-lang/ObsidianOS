@@ -148,10 +148,21 @@ const char *minuteOptions() {
     }
   return s;
 }
+
+// starting point of a picker: the given time, else now, else (clock unset)
+// the firmware build date rather than 1970. Times before 2024 come from an
+// unset clock and count as "no time given".
+time_t pickBase(time_t initial) {
+  if (initial >= 1704067200) return initial;
+  if (TimeService::valid()) return TimeService::now();
+  struct tm d;
+  TimeService::displayDate(d);
+  return mktime(&d);
+}
 } // namespace
 
 void pickDate(const char *title, time_t initial, TimeCb cb, void *ud) {
-  PickCtx *c = newPick(cb, ud, initial ? initial : TimeService::now());
+  PickCtx *c = newPick(cb, ud, pickBase(initial));
   if (!c) return;
   lv_obj_t *box = Ui::sheet(title, 400);
   deleteWith(box, c);
@@ -166,9 +177,13 @@ void pickDate(const char *title, time_t initial, TimeCb cb, void *ud) {
   s_sel.month = (int8_t)(t.tm_mon + 1);
   s_sel.day = (int8_t)t.tm_mday;
   lv_calendar_set_highlighted_dates(cal, &s_sel, 1);
-  struct tm now;
-  TimeService::localNow(now);
-  lv_calendar_set_today_date(cal, (uint32_t)(now.tm_year + 1900), (uint32_t)(now.tm_mon + 1), (uint32_t)now.tm_mday);
+  if (TimeService::valid()) {
+    struct tm now;
+    TimeService::localNow(now);
+    lv_calendar_set_today_date(cal, (uint32_t)(now.tm_year + 1900), (uint32_t)(now.tm_mon + 1), (uint32_t)now.tm_mday);
+  } else {
+    lv_calendar_set_today_date(cal, 0, 1, 1); // clock unset: no "today" ring
+  }
   lv_obj_add_style(cal, Theme::card(), 0);
   lv_obj_set_style_text_color(cal, Theme::pal().text, LV_PART_ITEMS);
   lv_obj_set_style_bg_opa(cal, LV_OPA_TRANSP, LV_PART_ITEMS);
@@ -197,7 +212,7 @@ void pickDate(const char *title, time_t initial, TimeCb cb, void *ud) {
 }
 
 void pickTime(const char *title, time_t initial, bool h24, TimeCb cb, void *ud) {
-  PickCtx *c = newPick(cb, ud, initial ? initial : TimeService::now());
+  PickCtx *c = newPick(cb, ud, pickBase(initial));
   if (!c) return;
   lv_obj_t *box = Ui::sheet(title, 330);
   deleteWith(box, c);

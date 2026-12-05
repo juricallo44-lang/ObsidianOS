@@ -175,7 +175,8 @@ private:
     lv_obj_set_flex_flow(hero, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(hero, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     Ui::label(hero, "ObsidianOS", Theme::big());
-    Ui::label(hero, "44 apps for the ES3C35P (ESP32-S3, 320 x 480)", Theme::small());
+    lv_obj_t *sub = Ui::labelWrap(hero, "44 apps for the ES3C35P (ESP32-S3, 320 x 480)", Theme::small());
+    lv_obj_set_style_text_align(sub, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_t *c = section("Live telemetry (1 s)");
     for (int i = 0; i < TCount; ++i) {
       lv_obj_t *r = Ui::row(c, 8);
@@ -283,9 +284,10 @@ private:
                   this);
     Ui::toggleRow(c, "Invert Y (TOUCH_INVERT_Y)", iy, [](void *ud, int) { static_cast<AboutApp *>(ud)->setTouch(2); },
                   this);
-    char opts[64];
-    snprintf(opts, sizeof(opts), "%s\n%s", TouchDriver::mapName(0), TouchDriver::mapName(1));
-    Ui::label(c, "Register map (used first after a restart)", Theme::small());
+    char opts[96];
+    snprintf(opts, sizeof(opts), "%s\n%s\n%s", TouchDriver::mapName(0), TouchDriver::mapName(1),
+             TouchDriver::mapName(2));
+    Ui::labelWrap(c, "Register map (used first after a restart)", Theme::small());
     lv_obj_t *dd = Ui::dropdown(c, opts, Settings::get().tmap < TouchDriver::kMapCount ? Settings::get().tmap : 0,
                                 [](void *, int i) {
                                   Settings::update([i](SysSettings &s) { s.tmap = (uint8_t)i; });

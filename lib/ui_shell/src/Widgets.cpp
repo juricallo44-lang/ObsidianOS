@@ -288,10 +288,14 @@ void dropdownChanged(lv_event_t *e) {
 
 namespace Ui {
 
+// Layout-only container: not clickable, so a press on it reaches the widget
+// it sits in (a list row, a card) instead of stopping here. Callers that
+// want presses or drag-scrolling add LV_OBJ_FLAG_CLICKABLE themselves.
 lv_obj_t *plain(lv_obj_t *parent) {
   lv_obj_t *o = lv_obj_create(parent);
   lv_obj_remove_style_all(o);
   lv_obj_clear_flag(o, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_clear_flag(o, LV_OBJ_FLAG_CLICKABLE);
   return o;
 }
 

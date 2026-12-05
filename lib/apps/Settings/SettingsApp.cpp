@@ -349,7 +349,7 @@ private:
       return;
     }
     if (!scanN_) {
-      Ui::label(scanList_, "No networks found. Tap Scan to try again.", Theme::muted());
+      Ui::labelWrap(scanList_, "No networks found. Tap Scan to try again.", Theme::muted());
       return;
     }
     SystemStateData st = SystemState::snapshot();
@@ -420,7 +420,7 @@ private:
     lv_obj_clean(savedList_);
     int n = WifiStore::count();
     if (!n) {
-      Ui::label(savedList_, "None yet. Networks you join are remembered (up to 5).", Theme::muted());
+      Ui::labelWrap(savedList_, "None yet. Networks you join are remembered (up to 5).", Theme::muted());
       return;
     }
     SystemStateData st = SystemState::snapshot();
@@ -710,6 +710,10 @@ private:
 
   void timeText() {
     if (!timeLbl_) return;
+    if (!TimeService::valid()) {
+      lv_label_set_text(timeLbl_, "--:--\nClock not set\nConnect Wi-Fi or set it below");
+      return;
+    }
     struct tm t;
     TimeService::localNow(t);
     char clk[16], date[48];
@@ -735,7 +739,8 @@ private:
   }
 
   void manualDate() {
-    Kit::pickDate("Date", TimeService::now(),
+    // 0 = unset clock: the picker opens on the firmware build date, not 1970
+    Kit::pickDate("Date", TimeService::valid() ? TimeService::now() : 0,
                   [](void *ud, time_t d) {
                     SettingsApp *self = static_cast<SettingsApp *>(ud);
                     self->manualDay_ = d;

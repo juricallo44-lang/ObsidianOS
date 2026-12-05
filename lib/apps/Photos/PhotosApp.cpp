@@ -278,6 +278,7 @@ private:
   void buildGallery() {
     scan();
     grid_ = Ui::plain(page_);
+    lv_obj_add_flag(grid_, LV_OBJ_FLAG_CLICKABLE); // drag-scrollable from its gaps too
     lv_obj_set_width(grid_, lv_pct(100));
     lv_obj_set_flex_grow(grid_, 1);
     lv_obj_add_flag(grid_, LV_OBJ_FLAG_SCROLLABLE);

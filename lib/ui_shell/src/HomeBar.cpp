@@ -6,6 +6,7 @@
 #include "AppManager.h"
 #include "ControlCenter.h"
 #include "Keyboard.h"
+#include "Launcher.h"
 #include "Theme.h"
 #include "Widgets.h"
 
@@ -17,10 +18,13 @@ lv_point_t s_start = {0, 0};
 bool s_fired = false;
 
 void goHomeAction() {
+  // already on the home screen with nothing open: jump back to the first page
+  bool wasHome = AppManager::atHome() && !Recents::isOpen() && !ControlCenter::isOpen();
   if (Recents::isOpen()) Recents::close();
   if (ControlCenter::isOpen()) ControlCenter::close();
   Ui::closeAllModals();
   AppManager::goHome();
+  if (wasHome) Launcher::showPage(0, true);
 }
 
 void barEvent(lv_event_t *e) {

@@ -21,8 +21,9 @@ constexpr lv_coord_t kHeaderH = 50;
 constexpr lv_coord_t kGridH = 292;
 constexpr lv_coord_t kDotsH = 12;
 constexpr lv_coord_t kDockH = 78;
-constexpr lv_coord_t kTile = 56;
-constexpr lv_coord_t kRowH = kGridH / kRows; // 73
+constexpr lv_coord_t kTile = 50;
+constexpr lv_coord_t kRowH = kGridH / kRows; // 73: 4 + tile 50 + 3 + label 15 + 1
+constexpr lv_coord_t kRowTop = 4;           // gap below the header line
 constexpr lv_coord_t kColW = 320 / kCols;    // 106
 static_assert(kHeaderH + kGridH + kDotsH + kDockH == 432, "launcher fills the content area");
 
@@ -105,6 +106,16 @@ lv_obj_t *makeTile(lv_obj_t *parent, const AppInfo *inf, bool accent, lv_coord_t
   lv_obj_set_style_transition(t, &s_tr, 0);
   lv_obj_set_style_transition(t, &s_tr, LV_STATE_PRESSED);
   lv_obj_set_style_transform_zoom(t, 243, LV_STATE_PRESSED); // 95 %
+  // LVGL 8.3 invalidates a zoomed object by its zoomed box only; a margin
+  // keeps the 95 % box covering the full tile so no stale ring is left
+  lv_obj_add_event_cb(
+      t,
+      [](lv_event_t *e) {
+        lv_coord_t *s = static_cast<lv_coord_t *>(lv_event_get_param(e));
+        if (*s < 4) *s = 4;
+      },
+      LV_EVENT_REFR_EXT_DRAW_SIZE, nullptr);
+  lv_obj_refresh_ext_draw_size(t);
   lv_obj_set_style_transform_pivot_x(t, size / 2, 0);
   lv_obj_set_style_transform_pivot_y(t, size / 2, 0);
   lv_obj_add_flag(t, LV_OBJ_FLAG_CLICKABLE);
@@ -193,8 +204,8 @@ void buildGrid() {
       int col = s % kCols;
       int row = s / kCols;
       lv_coord_t cx = (lv_coord_t)(col * kColW + kColW / 2);
-      lv_coord_t y = (lv_coord_t)(row * kRowH + 1);
-      lv_obj_t *t = makeTile(page, inf, kAccentSlot[s], kTile, 30);
+      lv_coord_t y = (lv_coord_t)(row * kRowH + kRowTop);
+      lv_obj_t *t = makeTile(page, inf, kAccentSlot[s], kTile, 28);
       lv_obj_set_pos(t, cx - kTile / 2, y);
       lv_obj_t *lbl = lv_label_create(page);
       lv_obj_add_style(lbl, Theme::text(), 0);
@@ -203,7 +214,7 @@ void buildGrid() {
       lv_label_set_long_mode(lbl, LV_LABEL_LONG_DOT);
       lv_obj_set_width(lbl, kColW - 8);
       lv_label_set_text(lbl, inf->name);
-      lv_obj_set_pos(lbl, (lv_coord_t)(col * kColW + 4), y + kTile + 1);
+      lv_obj_set_pos(lbl, (lv_coord_t)(col * kColW + 4), y + kTile + 3);
     }
   }
   lv_obj_add_event_cb(s_tv, pageChanged, LV_EVENT_VALUE_CHANGED, nullptr);

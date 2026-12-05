@@ -139,6 +139,9 @@ private:
       finishTumble();
       return;
     }
+    // LVGL redraws only the new rotated box of a face, not the old one, so
+    // repaint the whole stage to wipe the previous angle
+    if (count_ > 0) lv_obj_invalidate(lv_obj_get_parent(faces_[0]));
     for (int i = 0; i < count_; ++i) {
       lv_label_set_text_fmt(faceLbl_[i], "%d", (int)Kit::randRange(1, sides()));
       lv_obj_set_style_transform_angle(faces_[i], (int16_t)Kit::randRange(-150, 150), 0);
@@ -151,6 +154,7 @@ private:
     tumble_ = nullptr;
     int sum = 0;
     char parts[40] = "";
+    if (count_ > 0) lv_obj_invalidate(lv_obj_get_parent(faces_[0]));
     for (int i = 0; i < count_; ++i) {
       lv_label_set_text_fmt(faceLbl_[i], "%d", results_[i]);
       lv_obj_set_style_transform_angle(faces_[i], 0, 0);

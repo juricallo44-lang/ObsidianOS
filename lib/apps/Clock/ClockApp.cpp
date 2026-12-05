@@ -219,6 +219,16 @@ private:
   static void asyncWorld(void *ud) { static_cast<ClockApp *>(ud)->refreshWorld(); }
 
   void updateWorldTimes() {
+    if (!TimeService::valid()) {
+      lv_label_set_text(localLbl_, "--:--");
+      lv_label_set_text(localDate_, "Clock not set");
+      for (int i = 0; i < cityCount_; ++i) {
+        if (!cityTime_[i]) continue;
+        lv_label_set_text(cityTime_[i], "--:--");
+        lv_label_set_text(citySub_[i], oslogic::worldCity(cities_[i]).country);
+      }
+      return;
+    }
     time_t now = TimeService::now();
     bool h24 = Settings::get().h24;
     struct tm lt;

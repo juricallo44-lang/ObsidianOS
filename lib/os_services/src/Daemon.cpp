@@ -2,6 +2,7 @@
 
 #include <Arduino.h>
 #include <esp_heap_caps.h>
+#include <esp_system.h>
 #include <time.h>
 
 #include "AudioService.h"
@@ -16,6 +17,7 @@
 #include "Stores.h"
 #include "SystemState.h"
 #include "TimeService.h"
+#include "board_pins.h"
 
 namespace {
 volatile bool s_locked = true;
@@ -179,6 +181,25 @@ void heapLog(uint32_t nowMs) {
               (unsigned long)minInternal, (unsigned long)largest, (unsigned long)psram, (unsigned long)s_uiStallMax);
   if (internal < kInternalFloor) Log::printf("heap: WARNING internal RAM below 60 KB floor\n");
 }
+
+// Recovery for a dark panel: 3 BOOT presses within kVariantWindowMs of power-on
+// step to the next LCD init sequence and restart. Works without a picture.
+constexpr uint32_t kVariantWindowMs = 6000;
+constexpr int kVariantPresses = 3;
+int s_bootPresses = 0;
+
+void countBootPress(uint32_t nowMs) {
+  if (nowMs > kVariantWindowMs || ++s_bootPresses < kVariantPresses) return;
+  uint8_t next = 0;
+  Settings::update([&next](SysSettings &s) {
+    s.lcdVar = (uint8_t)((s.lcdVar + 1) % LCD_INIT_VARIANT_COUNT);
+    next = s.lcdVar;
+  });
+  Log::printf("display: BOOT x%d - switching to init sequence %u, restarting\n", kVariantPresses, (unsigned)next);
+  Display::setBacklight(0);
+  vTaskDelay(pdMS_TO_TICKS(200));
+  esp_restart();
+}
 } // namespace
 
 namespace Daemon {
@@ -191,7 +212,10 @@ void task(void *) {
     vTaskDelay(pdMS_TO_TICKS(50));
     uint32_t nowMs = millis();
     switch (Buttons::poll(nowMs)) {
-    case Buttons::Event::Short: EventBus::postUi(EventType::ButtonHome); break;
+    case Buttons::Event::Short:
+      countBootPress(nowMs);
+      EventBus::postUi(EventType::ButtonHome);
+      break;
     case Buttons::Event::Long: EventBus::postUi(EventType::ButtonLock); break;
     case Buttons::Event::None: break;
     }

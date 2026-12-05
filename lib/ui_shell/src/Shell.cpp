@@ -92,7 +92,9 @@ void wdtBegin() {
   cfg.timeout_ms = kWdtTimeoutMs;
   cfg.idle_core_mask = 0;
   cfg.trigger_panic = true;
-  if (esp_task_wdt_init(&cfg) == ESP_ERR_INVALID_STATE) esp_task_wdt_reconfigure(&cfg);
+  // the framework starts the TWDT at boot (CONFIG_ESP_TASK_WDT_INIT), so
+  // reconfigure it; init only if a build ever comes up without it
+  if (esp_task_wdt_reconfigure(&cfg) != ESP_OK) esp_task_wdt_init(&cfg);
   esp_task_wdt_add(nullptr);
 }
 
@@ -223,11 +225,13 @@ void handle(UiEvent &ev) {
     if (Display::screenOff() || s_dimmed) {
       Shell::wake();
     } else if (!s_locked && !s_callBypass && !Overlays::active() && !Onboarding::active()) {
+      bool wasHome = AppManager::atHome() && !Recents::isOpen() && !ControlCenter::isOpen();
       if (Recents::isOpen()) Recents::close();
       if (ControlCenter::isOpen()) ControlCenter::close();
       Ui::closeAllModals();
       Keyboard::hide();
       AppManager::goHome();
+      if (wasHome) Launcher::showPage(0, true);
     }
     EventBus::release(ev);
     return;
@@ -308,9 +312,11 @@ void wakeHandling() {
 
 void buildShell(const Shell::Config &cfg) {
   lv_obj_t *scr = s_screen;
-  Launcher::begin(scr, Shell::lockNow);
+  // The app table must be registered before the launcher reads it to build
+  // its pages and dock (AppManager::begin only stores pointers).
   AppManager::Hooks hooks{showHome, setChrome};
   AppManager::begin(cfg.apps, cfg.appCount, scr, hooks);
+  Launcher::begin(scr, Shell::lockNow);
   StatusBar::begin();
   HomeBar::begin();
   Keyboard::begin();

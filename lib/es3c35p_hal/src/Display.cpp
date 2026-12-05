@@ -5,6 +5,10 @@
 #include <Arduino_ST77922.h>
 #include <esp_heap_caps.h>
 #include <esp_timer.h>
+#include <string.h>
+#ifdef DEVTOOLS
+#include <mbedtls/base64.h>
+#endif
 
 #include "TouchDriver.h"
 #include "board_pins.h"
@@ -55,6 +59,114 @@ bool s_swallow = false;
 volatile bool s_wakeReq = false;
 lv_coord_t s_lastX = 0, s_lastY = 0;
 
+#ifdef DEVTOOLS
+// Developer tools (debug builds only): a PSRAM mirror of everything flushed to
+// the panel, dumped over serial on "SHOT", and touch injection ("TAP x y",
+// "LONG x y", "SWIPE x1 y1 x2 y2 ms") so a host script can see and drive the UI.
+uint16_t *s_mirror = nullptr;
+struct Inject {
+  bool active = false;
+  int16_t x1 = 0, y1 = 0, x2 = 0, y2 = 0;
+  uint32_t t0 = 0, dur = 0;
+} s_inj;
+char s_cmd[64];
+size_t s_cmdLen = 0;
+
+void mirrorArea(const lv_area_t *a, const lv_color_t *src) {
+  if (!s_mirror) return;
+  int w = a->x2 - a->x1 + 1;
+  for (int y = a->y1; y <= a->y2; ++y) {
+    if (y < 0 || y >= LCD_HEIGHT) continue;
+    memcpy(&s_mirror[y * LCD_WIDTH + a->x1], &src[(y - a->y1) * w], (size_t)w * 2);
+  }
+}
+
+void dumpMirror() {
+  if (!s_mirror) return;
+  char head[48];
+  int n = snprintf(head, sizeof(head), "SSBEGIN %d %d %d\n", LCD_WIDTH, LCD_HEIGHT, s_swap ? 1 : 0);
+  Serial.write(reinterpret_cast<const uint8_t *>(head), n);
+  static char line[16 + 4 * ((LCD_WIDTH * 2 + 2) / 3) + 2];
+  for (int y = 0; y < LCD_HEIGHT; ++y) {
+    int k = snprintf(line, sizeof(line), "SS:%d:", y);
+    size_t out = 0;
+    mbedtls_base64_encode(reinterpret_cast<unsigned char *>(line + k), sizeof(line) - k - 2, &out,
+                          reinterpret_cast<const unsigned char *>(&s_mirror[y * LCD_WIDTH]), LCD_WIDTH * 2);
+    line[k + out] = '\n';
+    Serial.write(reinterpret_cast<const uint8_t *>(line), k + out + 1);
+  }
+  Serial.write(reinterpret_cast<const uint8_t *>("SSEND\n"), 6);
+}
+
+void startInject(int x1, int y1, int x2, int y2, uint32_t dur) {
+  s_inj.x1 = (int16_t)x1;
+  s_inj.y1 = (int16_t)y1;
+  s_inj.x2 = (int16_t)x2;
+  s_inj.y2 = (int16_t)y2;
+  s_inj.dur = dur;
+  s_inj.t0 = millis();
+  s_inj.active = true;
+}
+
+// print the object that would receive a press at (x, y) and its parents
+void hitTest(int x, int y) {
+  lv_point_t p = {(lv_coord_t)x, (lv_coord_t)y};
+  lv_obj_t *o = lv_indev_search_obj(lv_layer_sys(), &p);
+  if (!o) o = lv_indev_search_obj(lv_layer_top(), &p);
+  if (!o) o = lv_indev_search_obj(lv_scr_act(), &p);
+  Serial.printf("HIT %d %d:", x, y);
+  for (int depth = 0; o && depth < 8; ++depth, o = lv_obj_get_parent(o)) {
+    lv_area_t a;
+    lv_obj_get_coords(o, &a);
+    Serial.printf(" <%p %d,%d %dx%d f=%lx>", (void *)o, a.x1, a.y1, a.x2 - a.x1 + 1, a.y2 - a.y1 + 1,
+                  (unsigned long)o->flags);
+  }
+  Serial.println();
+}
+
+void runCommand(const char *c) {
+  int a = 0, b = 0, x = 0, y = 0, ms = 0;
+  if (strcmp(c, "SHOT") == 0) dumpMirror();
+  else if (sscanf(c, "HIT %d %d", &a, &b) == 2) hitTest(a, b);
+  else if (sscanf(c, "TAP %d %d", &a, &b) == 2) startInject(a, b, a, b, 80);
+  else if (sscanf(c, "LONG %d %d", &a, &b) == 2) startInject(a, b, a, b, 900);
+  else if (sscanf(c, "SWIPE %d %d %d %d %d", &a, &b, &x, &y, &ms) == 5) startInject(a, b, x, y, (uint32_t)ms);
+}
+
+void serviceSerial() {
+  while (Serial.available() > 0) {
+    int ch = Serial.read();
+    if (ch < 0) break;
+    if (ch == '\n' || ch == '\r') {
+      if (s_cmdLen) {
+        s_cmd[s_cmdLen] = 0;
+        runCommand(s_cmd);
+        s_cmdLen = 0;
+      }
+    } else if (s_cmdLen < sizeof(s_cmd) - 1) {
+      s_cmd[s_cmdLen++] = (char)ch;
+    }
+  }
+}
+
+// true while an injected gesture owns the pointer
+bool injectedPoint(lv_indev_data_t *data) {
+  if (!s_inj.active) return false;
+  uint32_t t = millis() - s_inj.t0;
+  if (t > s_inj.dur + 30) {
+    s_inj.active = false;
+    data->state = LV_INDEV_STATE_REL;
+    return true;
+  }
+  uint32_t k = t > s_inj.dur ? s_inj.dur : t;
+  int32_t span = s_inj.dur ? (int32_t)s_inj.dur : 1;
+  data->point.x = (lv_coord_t)(s_inj.x1 + (s_inj.x2 - s_inj.x1) * (int32_t)k / span);
+  data->point.y = (lv_coord_t)(s_inj.y1 + (s_inj.y2 - s_inj.y1) * (int32_t)k / span);
+  data->state = LV_INDEV_STATE_PR;
+  return true;
+}
+#endif
+
 void writeBacklight(uint8_t pct) {
   uint32_t duty = (uint32_t)pct * ((1u << LCD_BL_RES_BITS) - 1) / 100u;
   ledcWrite(LCD_BL, duty);
@@ -65,6 +177,9 @@ void flushCb(lv_disp_drv_t *drv, const lv_area_t *a, lv_color_t *color_p) {
   int64_t t0 = esp_timer_get_time();
   int16_t w = (int16_t)(a->x2 - a->x1 + 1);
   int16_t h = (int16_t)(a->y2 - a->y1 + 1);
+#ifdef DEVTOOLS
+  mirrorArea(a, color_p);
+#endif
   if (s_swap) s_gfx->draw16bitBeRGBBitmap(a->x1, a->y1, reinterpret_cast<uint16_t *>(color_p), w, h);
   else s_gfx->draw16bitRGBBitmap(a->x1, a->y1, reinterpret_cast<uint16_t *>(color_p), w, h);
   int64_t t1 = esp_timer_get_time();
@@ -86,6 +201,12 @@ void rounderCb(lv_disp_drv_t *, lv_area_t *area) {
 }
 
 void readCb(lv_indev_drv_t *, lv_indev_data_t *data) {
+#ifdef DEVTOOLS
+  if (injectedPoint(data)) {
+    s_touchMs = millis();
+    return;
+  }
+#endif
   TouchPoint pts[TouchDriver::kMaxPoints];
   int n = TouchDriver::read(pts);
   if (n > 0) {
@@ -167,6 +288,10 @@ bool lvglBegin() {
     return false;
   }
   lv_disp_draw_buf_init(&s_drawBuf, b1, b2, px);
+#ifdef DEVTOOLS
+  s_mirror = static_cast<uint16_t *>(
+      heap_caps_calloc((size_t)LCD_WIDTH * LCD_HEIGHT, sizeof(uint16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+#endif
   lv_disp_drv_init(&s_dispDrv);
   s_dispDrv.hor_res = LCD_WIDTH;
   s_dispDrv.ver_res = LCD_HEIGHT;
@@ -210,6 +335,9 @@ void fadeBacklight(uint8_t pct, uint32_t ms) {
 uint8_t backlight() { return s_bl; }
 
 void tick(uint32_t now) {
+#ifdef DEVTOOLS
+  serviceSerial();
+#endif
   if (s_blFading) {
     uint32_t el = now - s_blStart;
     if (el >= s_blDur) {

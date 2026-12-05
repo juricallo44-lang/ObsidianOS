@@ -369,7 +369,7 @@ private:
     s_self = this;
     lv_obj_t *box = Ui::sheet("Tape", 380);
     if (!tape_ || tapeCount_ == 0) {
-      Ui::label(box, "No results yet. Finished calculations appear here.", Theme::muted());
+      Ui::labelWrap(box, "No results yet. Finished calculations appear here.", Theme::muted());
       return;
     }
     for (int i = 0; i < tapeCount_; ++i) {

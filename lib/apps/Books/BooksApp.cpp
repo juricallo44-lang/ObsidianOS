@@ -217,7 +217,7 @@ private:
           },
           LV_EVENT_LONG_PRESSED, &ctx_[i]);
     }
-    Ui::label(list_, "Hold a book to reset progress or delete it.", Theme::small());
+    Ui::labelWrap(list_, "Hold a book to reset progress or delete it.", Theme::small());
   }
 
   void bookMenu(int idx) {
@@ -317,7 +317,7 @@ private:
     lv_obj_set_flex_grow(s, 1);
     lv_obj_t *d = Ui::button(r, "Done", true, [](void *ud) { static_cast<BooksApp *>(ud)->toggleControls(); }, this);
     lv_obj_set_flex_grow(d, 1);
-    Ui::label(controls_, "Tap the left or right edge, or swipe, to turn pages.", Theme::small());
+    Ui::labelWrap(controls_, "Tap the left or right edge, or swipe, to turn pages.", Theme::small());
     lv_obj_add_flag(controls_, LV_OBJ_FLAG_HIDDEN);
   }
 

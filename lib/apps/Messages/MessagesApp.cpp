@@ -213,6 +213,7 @@ private:
     peersRow_ = nullptr;
     Ui::sectionTitle(body_, "Online now");
     peersRow_ = Ui::row(body_, 8);
+    lv_obj_add_flag(peersRow_, LV_OBJ_FLAG_CLICKABLE); // drag-scrollable from its gaps too
     lv_obj_add_flag(peersRow_, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_scroll_dir(peersRow_, LV_DIR_HOR);
     lv_obj_set_scrollbar_mode(peersRow_, LV_SCROLLBAR_MODE_OFF);

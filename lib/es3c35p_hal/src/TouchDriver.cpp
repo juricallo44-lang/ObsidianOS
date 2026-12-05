@@ -2,16 +2,30 @@
 
 #include <Arduino.h>
 #include <stdio.h>
+#include <string.h>
 
 #include "I2CBus.h"
 #include "board_pins.h"
 
 namespace {
-enum MapKind : uint8_t { kFocalTech = 0, kSitronix = 1 };
-const char *const kMapNames[TouchDriver::kMapCount] = {"FocalTech FT5x/FT6x", "Sitronix ST16xx"};
+enum MapKind : uint8_t { kSt7123 = 0, kFocalTech = 1, kSitronix = 2 };
+const char *const kMapNames[TouchDriver::kMapCount] = {"Sitronix ST7123", "FocalTech FT5x/FT6x", "Sitronix ST16xx"};
+
+// ST7123: 16-bit register addresses. 0x0010 = touch info, 0x0014 = point
+// records of 7 bytes (byte 0 bit 7 = valid, x/y are 14-bit big-endian).
+constexpr uint16_t kSt7123Info = 0x0010;
+constexpr int kSt7123PointOffset = 4; // 0x0014 - 0x0010
+constexpr int kSt7123Stride = 7;
+constexpr int kSt7123Slack = 2;       // the controller reports up to 320 / 480
+constexpr int kSt7123MaxSlots = 10;
+// The controller only releases a report (and INT) once the whole table up to
+// its last slot has been read; reading fewer slots freezes the first touch.
+uint8_t s_stSlots = 5;
 
 uint8_t s_addr = 0;
 uint8_t s_map = 0;
+uint8_t s_preferred = 0;
+bool s_settled = false; // every map failed twice: keep the preferred one
 bool s_present = false;
 bool s_swap = TOUCH_SWAP_XY, s_invX = TOUCH_INVERT_X, s_invY = TOUCH_INVERT_Y;
 int s_invalidRun = 0;
@@ -24,6 +38,10 @@ int s_lastCount = 0;
 TouchPoint s_last[TouchDriver::kMaxPoints];
 
 void applyMapSetup() {
+  if (s_map == kSt7123) {
+    uint8_t slots = 0;
+    if (I2CBus::readRegs16(s_addr, 0x0009, &slots, 1) && slots >= 1 && slots <= kSt7123MaxSlots) s_stSlots = slots;
+  }
   if (s_map == kFocalTech) {
     // G_MODE = polling: INT stays low for as long as a finger is down.
     I2CBus::writeReg8(s_addr, 0xA4, 0x00);
@@ -74,6 +92,39 @@ int readFocal(TouchPoint *pts) {
   return n;
 }
 
+#ifdef TOUCH_DEBUG
+uint8_t g_dbgRaw[18];
+uint32_t g_dbgOk = 0, g_dbgCalls = 0, g_dbgLog = 0;
+#endif
+
+int readSt7123(TouchPoint *pts) {
+#ifdef TOUCH_DEBUG
+  ++g_dbgCalls;
+#endif
+  uint8_t b[kSt7123PointOffset + kSt7123Stride * kSt7123MaxSlots];
+  const size_t len = kSt7123PointOffset + kSt7123Stride * (size_t)s_stSlots;
+  if (!I2CBus::readRegs16(s_addr, kSt7123Info, b, len)) return -2;
+#ifdef TOUCH_DEBUG
+  memcpy(g_dbgRaw, b, sizeof(g_dbgRaw));
+  ++g_dbgOk;
+#endif
+  int n = 0;
+  for (int i = 0; i < s_stSlots && n < TouchDriver::kMaxPoints; ++i) {
+    const uint8_t *p = &b[kSt7123PointOffset + i * kSt7123Stride];
+    if (!(p[0] & 0x80)) continue;
+    int x = ((p[0] & 0x3F) << 8) | p[1];
+    int y = ((p[2] & 0x3F) << 8) | p[3];
+    if (x >= LCD_WIDTH && x < LCD_WIDTH + kSt7123Slack) x = LCD_WIDTH - 1;
+    if (y >= LCD_HEIGHT && y < LCD_HEIGHT + kSt7123Slack) y = LCD_HEIGHT - 1;
+    if (!inRange(x, y)) return -1;
+    pts[n].x = (int16_t)x;
+    pts[n].y = (int16_t)y;
+    pts[n].id = (uint8_t)i;
+    ++n;
+  }
+  return n;
+}
+
 int readSitronix(TouchPoint *pts) {
   uint8_t b[8];
   if (!I2CBus::readRegs(s_addr, 0x12, b, sizeof(b))) return -2;
@@ -94,16 +145,22 @@ int readSitronix(TouchPoint *pts) {
 
 void dumpAndSwitch() {
   uint8_t raw[16] = {0};
-  I2CBus::readRegs(s_addr, 0x00, raw, sizeof(raw));
+  if (s_map == kSt7123) I2CBus::readRegs16(s_addr, kSt7123Info, raw, sizeof(raw));
+  else I2CBus::readRegs(s_addr, 0x00, raw, sizeof(raw));
   char line[64];
   int k = 0;
   for (int i = 0; i < 16; ++i) k += snprintf(line + k, sizeof(line) - k, "%02X ", raw[i]);
-  log_w("touch: map '%s' rejected after %d invalid reads; regs 00..0F: %s", kMapNames[s_map], TOUCH_INVALID_LIMIT,
-        line);
-  s_map = (uint8_t)((s_map + 1) % TouchDriver::kMapCount);
+  log_w("touch: map '%s' rejected after %d invalid reads; regs: %s", kMapNames[s_map], TOUCH_INVALID_LIMIT, line);
   s_invalidRun = 0;
   s_validated = false;
-  ++s_switches;
+  if (++s_switches >= 2 * TouchDriver::kMapCount) {
+    s_settled = true;
+    s_map = s_preferred;
+    applyMapSetup();
+    log_w("touch: no map produced a valid touch; staying on '%s' (see About & Help > Hardware)", kMapNames[s_map]);
+    return;
+  }
+  s_map = (uint8_t)((s_map + 1) % TouchDriver::kMapCount);
   applyMapSetup();
   log_w("touch: switching to map '%s'", kMapNames[s_map]);
 }
@@ -114,14 +171,17 @@ namespace TouchDriver {
 void resetPulse() {
   pinMode(TOUCH_INT, INPUT_PULLUP);
   pinMode(TOUCH_RST, OUTPUT);
-  digitalWrite(TOUCH_RST, LOW);
-  delay(20);
   digitalWrite(TOUCH_RST, HIGH);
+  delay(10);
+  digitalWrite(TOUCH_RST, LOW);
   delay(100);
+  digitalWrite(TOUCH_RST, HIGH);
+  delay(200);
 }
 
 bool begin(uint8_t preferredMap) {
   s_map = preferredMap < kMapCount ? preferredMap : 0;
+  s_preferred = s_map;
   if (I2CBus::probe(TOUCH_ADDR_PRIMARY)) {
     s_addr = TOUCH_ADDR_PRIMARY;
   } else if (I2CBus::probe(TOUCH_ADDR_FALLBACK)) {
@@ -167,12 +227,24 @@ int read(TouchPoint *pts) {
   s_lastBusMs = now;
   ++s_reads;
   TouchPoint raw[kMaxPoints];
-  int n = (s_map == kFocalTech) ? readFocal(raw) : readSitronix(raw);
+  int n = (s_map == kSt7123) ? readSt7123(raw) : (s_map == kFocalTech) ? readFocal(raw) : readSitronix(raw);
+#ifdef TOUCH_DEBUG
+  if (now - g_dbgLog >= 1000 || n > 0) {
+    g_dbgLog = now;
+    char line[3 * sizeof(g_dbgRaw) + 1];
+    for (size_t i = 0; i < sizeof(g_dbgRaw); ++i) snprintf(line + 3 * i, 4, "%02X ", g_dbgRaw[i]);
+    log_i("touchdbg map=%u n=%d calls=%lu ok=%lu i2cErr=%lu i2cTo=%lu INT=%d raw=%s", s_map, n,
+          (unsigned long)g_dbgCalls, (unsigned long)g_dbgOk, (unsigned long)I2CBus::errorCount(),
+          (unsigned long)I2CBus::timeoutCount(), digitalRead(TOUCH_INT), line);
+  }
+#endif
   if (n == -2) return s_lastCount; // bus busy/timeout: keep previous state for this poll
-  bool invalid = (n < 0) || (asserted && n == 0 && !s_validated);
+  // The ST7123's INT is not a level "finger down" signal, so only bad frames count against it.
+  bool emptyWhileAsserted = s_map != kSt7123 && asserted && n == 0 && !s_validated;
+  bool invalid = (n < 0) || emptyWhileAsserted;
   if (invalid) {
     ++s_invalid;
-    if (++s_invalidRun >= TOUCH_INVALID_LIMIT) dumpAndSwitch();
+    if (!s_settled && ++s_invalidRun >= TOUCH_INVALID_LIMIT) dumpAndSwitch();
     s_lastCount = 0;
     return 0;
   }
@@ -208,6 +280,12 @@ bool consumeMapChanged(uint8_t &newMap) {
 
 int chipIdString(char *out, int cap) {
   if (!s_present) return snprintf(out, cap, "not detected");
+  if (s_map == kSt7123) {
+    uint8_t st = 0, maxp = 0;
+    I2CBus::readRegs16(s_addr, 0x0001, &st, 1);
+    I2CBus::readRegs16(s_addr, 0x0009, &maxp, 1);
+    return snprintf(out, cap, "status=%02X max points=%u", st, maxp);
+  }
   if (s_map == kFocalTech) {
     uint8_t a3 = 0, a8 = 0, a6 = 0;
     I2CBus::readReg8(s_addr, 0xA3, a3);
@@ -222,7 +300,10 @@ int chipIdString(char *out, int cap) {
   return snprintf(out, cap, "FW=%02X ST=%02X RES=%dx%d", r[0], r[1], xres, yres);
 }
 
-bool rawDump(uint8_t startReg, uint8_t *buf16) { return I2CBus::readRegs(s_addr, startReg, buf16, 16); }
+bool rawDump(uint8_t startReg, uint8_t *buf16) {
+  if (s_map == kSt7123) return I2CBus::readRegs16(s_addr, (uint16_t)(kSt7123Info + startReg), buf16, 16);
+  return I2CBus::readRegs(s_addr, startReg, buf16, 16);
+}
 
 uint32_t readCount() { return s_reads; }
 uint32_t invalidCount() { return s_invalid; }

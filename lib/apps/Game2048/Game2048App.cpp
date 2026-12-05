@@ -14,9 +14,9 @@ using oslogic::Board2048;
 using oslogic::Dir2048;
 
 constexpr int kUndo = 10;
-constexpr lv_coord_t kBoard = 296;
+constexpr lv_coord_t kBoard = 280;
 constexpr lv_coord_t kGap = 8;
-constexpr lv_coord_t kCell = (kBoard - 5 * kGap) / 4; // 66
+constexpr lv_coord_t kCell = (kBoard - 5 * kGap) / 4; // 60
 constexpr uint32_t kSlideMs = 120;
 
 struct Saved {
@@ -41,20 +41,30 @@ public:
                              [](void *u) { static_cast<Game2048App *>(u)->newGame(); }, ud, true);
                },
                this);
+    // score row and board stacked below the header: 48 + 2 + 58 + 8 + 280 = 396,
+    // leaving room for the hint line above the home bar
+    constexpr lv_coord_t kTopH = 58;
     lv_obj_t *top = Ui::row(root, 8);
-    lv_obj_set_width(top, kBoard);
-    lv_obj_set_pos(top, 12, Ui::kHeaderH + 2);
+    lv_obj_set_size(top, kBoard, kTopH);
+    lv_obj_set_pos(top, (320 - kBoard) / 2, Ui::kHeaderH + 2);
+    lv_obj_set_flex_align(top, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     scoreLbl_ = Kit::valueCard(top, "Score", "0", true);
     bestLbl_ = Kit::valueCard(top, "Best", "0", false);
-    for (uint32_t i = 0; i < lv_obj_get_child_cnt(top); ++i) lv_obj_set_flex_grow(lv_obj_get_child(top, (int32_t)i), 1);
-    undoBtn_ = Ui::iconButton(top, LV_SYMBOL_LEFT, [](void *ud) { static_cast<Game2048App *>(ud)->undo(); }, this, 48);
+    for (uint32_t i = 0; i < lv_obj_get_child_cnt(top); ++i) {
+      lv_obj_t *card = lv_obj_get_child(top, (int32_t)i);
+      lv_obj_set_flex_grow(card, 1);
+      lv_obj_set_height(card, kTopH);
+      lv_obj_set_style_pad_ver(card, 6, 0);
+    }
+    undoBtn_ = Ui::button(top, "Undo", false, [](void *ud) { static_cast<Game2048App *>(ud)->undo(); }, this);
+    lv_obj_set_height(undoBtn_, kTopH);
 
     board_ = lv_obj_create(root);
     lv_obj_remove_style_all(board_);
     lv_obj_add_style(board_, Theme::tile(), 0);
     lv_obj_set_style_radius(board_, 14, 0);
     lv_obj_set_size(board_, kBoard, kBoard);
-    lv_obj_set_pos(board_, 12, 432 - kBoard - 26);
+    lv_obj_set_pos(board_, (320 - kBoard) / 2, Ui::kHeaderH + 2 + kTopH + 8);
     lv_obj_clear_flag(board_, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_clear_flag(board_, LV_OBJ_FLAG_GESTURE_BUBBLE);
     lv_obj_add_flag(board_, LV_OBJ_FLAG_CLICKABLE);
@@ -195,7 +205,10 @@ private:
     lv_anim_set_time(&a, ms);
     lv_anim_set_delay(&a, delay);
     lv_anim_set_exec_cb(&a, [](void *o, int32_t v) {
-      lv_obj_set_style_transform_zoom(static_cast<lv_obj_t *>(o), (lv_coord_t)v, 0);
+      lv_obj_t *t = static_cast<lv_obj_t *>(o);
+      // LVGL 8.3 repaints only the new zoomed box: wipe the old (larger) one too
+      lv_obj_invalidate(lv_obj_get_parent(t));
+      lv_obj_set_style_transform_zoom(t, (lv_coord_t)v, 0);
     });
     if (overshoot) lv_anim_set_path_cb(&a, lv_anim_path_overshoot);
     if (playback) lv_anim_set_playback_time(&a, ms); // pop out and back
@@ -216,8 +229,9 @@ private:
       }
     }
     if (animate && spawnR_ >= 0 && tiles_[spawnR_][spawnC_]) {
-      lv_obj_set_style_transform_zoom(tiles_[spawnR_][spawnC_], 0, 0);
-      zoomAnim(tiles_[spawnR_][spawnC_], 0, 256, 160, 40, true);
+      // zoom 1, not 0: LVGL inverts the zoom (65536 / zoom) when redrawing
+      lv_obj_set_style_transform_zoom(tiles_[spawnR_][spawnC_], 1, 0);
+      zoomAnim(tiles_[spawnR_][spawnC_], 1, 256, 160, 40, true);
     }
     lv_label_set_text_fmt(scoreLbl_, "%lu", (unsigned long)game_.score);
     if (game_.score > best_) {

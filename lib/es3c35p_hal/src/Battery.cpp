@@ -24,6 +24,9 @@ namespace Battery {
 
 void begin() {
   analogReadResolution(12);
+  // the first read attaches the pin as an ADC channel; attenuation can only
+  // be set on an attached channel (arduino-esp32 3.x)
+  (void)analogReadMilliVolts(BAT_ADC);
   analogSetPinAttenuation(BAT_ADC, ADC_11db);
   sample();
 }

@@ -30,12 +30,14 @@
 #ifndef LCD_ROW_OFFSET
 #define LCD_ROW_OFFSET 0
 #endif
-// 0 = Espressif esp_lcd_st77922 vendor table (window patched to 320x480)
-// 1 = minimal sequence relying on the module's OTP defaults
+// 0 = the ES3C35P factory init table
+// 1 = the factory table with a second published set of panel voltages
+// 2 = minimal sequence relying on the module's OTP defaults
+// Press BOOT 3 times within 6 s of power-on to step to the next one.
 #ifndef LCD_INIT_VARIANT
 #define LCD_INIT_VARIANT 0
 #endif
-#define LCD_INIT_VARIANT_COUNT 2
+#define LCD_INIT_VARIANT_COUNT 3
 #define LCD_BL_FREQ_HZ 20000
 #define LCD_BL_RES_BITS 10
 #define LCD_BL_MIN_PCT 5
@@ -59,7 +61,7 @@
 #ifndef TOUCH_INVERT_Y
 #define TOUCH_INVERT_Y 0
 #endif
-// index into TouchDriver's register-map table (0 = FocalTech, 1 = Sitronix ST16xx)
+// index into TouchDriver's register-map table (0 = Sitronix ST7123, 1 = FocalTech, 2 = Sitronix ST16xx)
 #ifndef TOUCH_MAP_DEFAULT
 #define TOUCH_MAP_DEFAULT 0
 #endif

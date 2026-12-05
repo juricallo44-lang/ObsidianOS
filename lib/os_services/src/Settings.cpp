@@ -12,6 +12,18 @@
 #include "board_pins.h"
 
 namespace {
+// Preferences::begin() logs an error for every read-only open of a namespace
+// that has never been written. Polled getters (saved Wi-Fi count) would print
+// it several times a second, so check quietly with the IDF API first.
+bool nsExists(const char *ns) {
+  nvs_handle_t h;
+  if (nvs_open(ns, NVS_READONLY, &h) != ESP_OK) return false;
+  nvs_close(h);
+  return true;
+}
+} // namespace
+
+namespace {
 SysSettings s_cache;
 SemaphoreHandle_t s_mutex = nullptr;
 
@@ -55,7 +67,7 @@ void begin() {
   c.tswap = TOUCH_SWAP_XY != 0;
   c.tinvx = TOUCH_INVERT_X != 0;
   c.tinvy = TOUCH_INVERT_Y != 0;
-  if (!p.begin("sys", true)) return; // namespace not created yet: defaults
+  if (!nsExists("sys") || !p.begin("sys", true)) return; // namespace not created yet: defaults
   c.theme = p.getUChar("theme", c.theme);
   c.bright = p.getUChar("bright", c.bright);
   c.autolock = p.getUShort("autolock", c.autolock);
@@ -140,7 +152,7 @@ void saveSys(const SysSettings &c) {
 int32_t getInt(const char *ns, const char *key, int32_t def) {
   Lock l;
   Preferences p;
-  if (!p.begin(ns, true)) return def;
+  if (!nsExists(ns) || !p.begin(ns, true)) return def;
   int32_t v = p.isKey(key) ? p.getInt(key, def) : def;
   p.end();
   return v;
@@ -158,7 +170,7 @@ bool getStr(const char *ns, const char *key, char *out, size_t cap, const char *
   Lock l;
   Preferences p;
   bool found = false;
-  if (p.begin(ns, true)) {
+  if (nsExists(ns) && p.begin(ns, true)) {
     if (p.isKey(key)) {
       p.getString(key, out, cap);
       found = true;
@@ -183,7 +195,7 @@ void setStr(const char *ns, const char *key, const char *v) {
 size_t getBlob(const char *ns, const char *key, void *out, size_t cap) {
   Lock l;
   Preferences p;
-  if (!p.begin(ns, true)) return 0;
+  if (!nsExists(ns) || !p.begin(ns, true)) return 0;
   size_t n = p.isKey(key) ? p.getBytes(key, out, cap) : 0;
   p.end();
   return n;
@@ -200,7 +212,7 @@ void setBlob(const char *ns, const char *key, const void *data, size_t len) {
 float getFloat(const char *ns, const char *key, float def) {
   Lock l;
   Preferences p;
-  if (!p.begin(ns, true)) return def;
+  if (!nsExists(ns) || !p.begin(ns, true)) return def;
   float v = p.isKey(key) ? p.getFloat(key, def) : def;
   p.end();
   return v;

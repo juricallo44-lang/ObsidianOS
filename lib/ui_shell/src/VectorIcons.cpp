@@ -22,19 +22,17 @@ enum Op : int16_t { E = 0, L, R, F, C, D, A, P, Q, G, W, K, U };
 
 #define ICON(name, ...) const int16_t name[] = {__VA_ARGS__, E}
 
-ICON(iPhone, W, 6, A, 36, 12, 24, 100, 172, W, 4, F, 6, 10, 10, 13, 4, F, 26, 32, 13, 10, 4);
-ICON(iMessages, R, 7, 9, 34, 25, 9, G, 3, 14, 31, 14, 41, 24, 33, D, 16, 21, 3, D, 24, 21, 3, D, 32, 21, 3);
+ICON(iPhone, W, 5, A, 36, 12, 24, 100, 172, W, 4, F, 6, 10, 10, 12, 4, F, 26, 32, 12, 10, 4);
+ICON(iMessages, R, 7, 9, 34, 25, 9, G, 3, 14, 31, 14, 41, 24, 33, D, 15, 21, 2, D, 24, 21, 2, D, 33, 21, 2);
 ICON(iSun, C, 24, 24, 8, L, 24, 5, 24, 10, L, 24, 38, 24, 43, L, 5, 24, 10, 24, L, 38, 24, 43, 24, L, 11, 11, 14, 14, L,
      34, 34, 37, 37, L, 37, 11, 34, 14, L, 14, 34, 11, 37);
-ICON(iNews, R, 7, 9, 34, 30, 5, F, 12, 14, 11, 9, 2, L, 28, 15, 36, 15, L, 28, 21, 36, 21, L, 12, 28, 36, 28, L, 12, 34, 30,
-     34);
+ICON(iNews, R, 6, 9, 36, 30, 5, R, 13, 16, 9, 8, 1, L, 28, 16, 35, 16, L, 28, 24, 35, 24, L, 13, 32, 35, 32);
 ICON(iClock, C, 24, 24, 17, L, 24, 24, 24, 13, L, 24, 24, 32, 29);
-ICON(iCalc, R, 11, 5, 26, 38, 6, R, 16, 10, 16, 8, 2, D, 18, 25, 2, D, 24, 25, 2, D, 30, 25, 2, D, 18, 32, 2, D, 24, 32, 2,
-     D, 30, 32, 2, D, 18, 38, 2, D, 24, 38, 2, D, 30, 38, 2);
+ICON(iCalc, R, 11, 5, 26, 38, 6, L, 17, 14, 31, 14, D, 18, 25, 2, D, 30, 25, 2, D, 18, 35, 2, D, 30, 35, 2);
 ICON(iNotes, R, 10, 6, 28, 36, 5, L, 17, 16, 31, 16, L, 17, 23, 31, 23, L, 17, 30, 26, 30);
 ICON(iFiles, Q, 6, 6, 13, 18, 13, 22, 17, 42, 17, 42, 38, 6, 38);
-ICON(iCalendar, R, 7, 10, 34, 31, 6, L, 7, 19, 41, 19, L, 16, 6, 16, 13, L, 32, 6, 32, 13, F, 13, 24, 6, 5, 1, F, 21, 24,
-     6, 5, 1, F, 29, 24, 6, 5, 1, F, 13, 31, 6, 5, 1, F, 21, 31, 6, 5, 1);
+ICON(iCalendar, R, 7, 10, 34, 31, 6, L, 7, 19, 41, 19, L, 16, 6, 16, 13, L, 32, 6, 32, 13, D, 16, 27, 2, D, 24, 27, 2, D,
+     32, 27, 2, D, 16, 34, 2, D, 24, 34, 2);
 ICON(iContacts, C, 24, 17, 8, A, 24, 42, 15, 200, 340);
 ICON(iMail, R, 6, 11, 36, 26, 5, P, 3, 8, 14, 24, 26, 40, 14);
 ICON(iBrowser, C, 24, 24, 17, L, 7, 24, 41, 24, A, 36, 24, 18, 118, 242, A, 12, 24, 18, 298, 62);
@@ -43,7 +41,7 @@ ICON(iTasks, C, 24, 24, 17, W, 5, P, 3, 16, 24, 22, 30, 33, 18);
 ICON(iBell, P, 2, 13, 32, 13, 20, A, 24, 20, 11, 180, 360, L, 35, 20, 35, 32, L, 9, 33, 39, 33, D, 24, 39, 3);
 ICON(iJournal, R, 10, 6, 28, 36, 4, L, 16, 6, 16, 42, Q, 5, 25, 6, 25, 19, 29, 16, 33, 19, 33, 6);
 ICON(iCart, P, 6, 5, 9, 11, 9, 16, 30, 37, 30, 41, 16, 13, 16, D, 18, 37, 3, D, 33, 37, 3);
-ICON(iTarget, C, 24, 24, 17, C, 24, 24, 10, D, 24, 24, 4);
+ICON(iTarget, C, 24, 24, 17, C, 24, 24, 9, D, 24, 24, 3);
 ICON(iWater, A, 24, 28, 12, 340, 200, L, 35, 24, 24, 6, L, 13, 24, 24, 6, W, 3, A, 24, 28, 6, 100, 170);
 ICON(iBreathe, D, 24, 24, 5, W, 3, C, 24, 24, 11, W, 2, C, 24, 24, 17);
 ICON(iWallet, R, 6, 12, 36, 27, 6, R, 26, 20, 16, 11, 4, D, 32, 25, 2, L, 10, 12, 32, 6);
@@ -56,26 +54,25 @@ ICON(iReceipt, Q, 10, 12, 6, 36, 6, 36, 42, 32, 39, 28, 42, 24, 39, 20, 42, 16, 
      18, 22, 30, 22, L, 18, 29, 26, 29);
 ICON(iPercent, L, 35, 9, 13, 39, C, 15, 15, 5, C, 33, 33, 5);
 ICON(iKey, C, 15, 24, 8, L, 23, 24, 41, 24, L, 35, 24, 35, 31, L, 41, 24, 41, 30);
-ICON(iMorse, D, 9, 17, 3, F, 16, 15, 15, 5, 2, D, 38, 17, 3, F, 7, 29, 15, 5, 2, D, 29, 31, 3, D, 38, 31, 3);
+ICON(iMorse, D, 9, 17, 3, L, 18, 17, 30, 17, D, 39, 17, 3, L, 9, 31, 21, 31, D, 30, 31, 3, D, 39, 31, 3);
 ICON(iBinary, R, 8, 12, 11, 24, 5, L, 31, 12, 31, 36, L, 26, 17, 31, 12, L, 26, 36, 37, 36);
 ICON(iColors, A, 24, 24, 17, 60, 360, A, 24, 24, 17, 0, 30, P, 3, 41, 24, 33, 28, 32, 37, D, 17, 16, 3, D, 27, 13, 3, D,
      34, 20, 3, D, 15, 27, 3);
 ICON(iFlash, Q, 8, 15, 5, 33, 5, 33, 13, 28, 20, 28, 43, 20, 43, 20, 20, 15, 13, L, 15, 13, 33, 13, D, 24, 29, 3);
-ICON(iDice, R, 8, 8, 32, 32, 8, D, 17, 17, 3, D, 24, 24, 3, D, 31, 31, 3, D, 31, 17, 3, D, 17, 31, 3);
+ICON(iDice, R, 7, 7, 34, 34, 8, D, 16, 16, 2, D, 24, 24, 2, D, 32, 32, 2, D, 32, 16, 2, D, 16, 32, 2);
 ICON(iCoin, C, 24, 24, 17, W, 2, C, 24, 24, 12, W, 4, L, 24, 17, 24, 31);
 ICON(iShuffle, P, 4, 7, 16, 15, 16, 30, 32, 40, 32, P, 4, 7, 32, 15, 32, 30, 16, 40, 16, P, 3, 35, 11, 40, 16, 35, 21, P,
      3, 35, 27, 40, 32, 35, 37);
 ICON(iMultiply, R, 7, 7, 34, 34, 9, L, 17, 17, 31, 31, L, 31, 17, 17, 31);
-ICON(iTrain, R, 12, 5, 24, 31, 8, L, 12, 21, 36, 21, R, 17, 10, 14, 6, 2, D, 18, 28, 2, D, 30, 28, 2, L, 17, 36, 12, 43, L,
-     31, 36, 36, 43);
+ICON(iTrain, R, 12, 5, 24, 31, 8, L, 12, 19, 36, 19, D, 18, 28, 2, D, 30, 28, 2, L, 17, 37, 12, 43, L, 31, 37, 36, 43);
 ICON(iBolt, Q, 6, 28, 4, 12, 27, 23, 27, 20, 44, 36, 20, 25, 20);
 ICON(i2048, R, 7, 7, 34, 34, 7, L, 24, 7, 24, 41, L, 7, 24, 41, 24);
-ICON(iMusic, L, 19, 12, 19, 34, L, 19, 12, 37, 7, L, 37, 7, 37, 30, D, 14, 34, 5, D, 32, 30, 5);
+ICON(iMusic, L, 19, 12, 19, 34, L, 19, 12, 37, 7, L, 37, 7, 37, 30, C, 14, 34, 4, C, 32, 30, 4);
 ICON(iPhotos, R, 6, 9, 36, 30, 6, P, 5, 9, 35, 20, 24, 28, 32, 32, 28, 39, 35, D, 31, 18, 3);
 ICON(iCamera, R, 5, 14, 38, 26, 7, P, 4, 15, 14, 19, 8, 29, 8, 33, 14, C, 24, 27, 7);
 ICON(iGear, C, 24, 24, 6, C, 24, 24, 13, W, 5, L, 24, 5, 24, 11, L, 24, 37, 24, 43, L, 5, 24, 11, 24, L, 37, 24, 43, 24, L,
      11, 11, 15, 15, L, 33, 33, 37, 37, L, 37, 11, 33, 15, L, 15, 33, 11, 37);
-ICON(iInfo, C, 24, 24, 17, L, 24, 22, 24, 33, D, 24, 15, 3);
+ICON(iInfo, C, 24, 24, 17, L, 24, 23, 24, 34, D, 24, 14, 3);
 ICON(iLock, R, 11, 21, 26, 20, 5, A, 24, 21, 9, 180, 360, D, 24, 30, 3);
 ICON(iMic, R, 18, 5, 12, 23, 6, A, 24, 21, 12, 0, 180, L, 24, 33, 24, 40, L, 17, 40, 31, 40);
 ICON(iStar, Q, 10, 24, 5, 29, 17, 42, 18, 32, 27, 35, 41, 24, 34, 13, 41, 16, 27, 6, 18, 19, 17);
@@ -129,9 +126,12 @@ struct Ctx {
 };
 
 lv_coord_t px(const Ctx &c, int v) { return (lv_coord_t)(v * c.s + 0.5f); }
+// W 4 (the default) is 2 px at 30 px and 3 px at 48 px; finer W values may
+// go down to 1 px, the default never does
 lv_coord_t sw(const Ctx &c) {
-  lv_coord_t w = (lv_coord_t)(c.stroke * c.s + 0.5f);
-  return w < 1 ? 1 : w;
+  lv_coord_t w = (lv_coord_t)(c.stroke * c.s * 0.8f + 0.5f);
+  lv_coord_t lo = c.stroke >= 4 ? 2 : 1;
+  return w < lo ? lo : w;
 }
 
 void strokeRect(const Ctx &c, int x, int y, int w, int h, int r) {
@@ -227,7 +227,7 @@ void cloud(Ctx &c, int dx, int dy, int sc) {
   lv_color_t ink = c.ink;
   shape(0);
   c.ink = lv_color_black();
-  shape((int)(c.stroke + 0.5f));
+  shape((int)(c.stroke * 0.8f + 0.5f));
   c.ink = ink;
 }
 
@@ -279,12 +279,40 @@ const lv_img_dsc_t *render(IconId id, int size) {
   run(kPrograms[(int)id], size);
   uint8_t *mask = static_cast<uint8_t *>(heap_caps_malloc((size_t)size * size, MALLOC_CAP_SPIRAM));
   if (!mask) return nullptr;
+  int x0 = size, y0 = size, x1 = -1, y1 = -1;
   for (int i = 0; i < size * size; ++i) {
     const uint8_t *px3 = s_canvasBuf + i * LV_IMG_PX_SIZE_ALPHA_BYTE;
     lv_color_t col;
     memcpy(&col, px3, sizeof(lv_color_t));
     uint8_t a = px3[LV_IMG_PX_SIZE_ALPHA_BYTE - 1];
     mask[i] = (uint8_t)((uint32_t)a * lv_color_brightness(col) / 255);
+    if (mask[i] > 40) {
+      int x = i % size, y = i / size;
+      if (x < x0) x0 = x;
+      if (x > x1) x1 = x;
+      if (y < y0) y0 = y;
+      if (y > y1) y1 = y;
+    }
+  }
+  // centre the drawn ink in the square so every icon sits in the middle of
+  // its tile whatever its grid coordinates
+  if (x1 >= 0) {
+    int dx = ((size - 1) - (x0 + x1)) / 2;
+    int dy = ((size - 1) - (y0 + y1)) / 2;
+    if (dx || dy) {
+      // the canvas buffer is free again: use it as scratch for the shift
+      uint8_t *tmp = s_canvasBuf;
+      memcpy(tmp, mask, (size_t)size * size);
+      memset(mask, 0, (size_t)size * size);
+      for (int y = 0; y < size; ++y) {
+        int sy = y - dy;
+        if (sy < 0 || sy >= size) continue;
+        for (int x = 0; x < size; ++x) {
+          int sx = x - dx;
+          if (sx >= 0 && sx < size) mask[y * size + x] = tmp[sy * size + sx];
+        }
+      }
+    }
   }
   CacheEntry &e = s_cache[s_cacheCount++];
   e.id = id;

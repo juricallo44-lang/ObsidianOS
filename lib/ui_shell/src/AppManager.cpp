@@ -90,6 +90,9 @@ void layoutRoot(Slot &s) {
     lv_obj_set_pos(s.root, 0, 28);
     lv_obj_set_size(s.root, 320, 432);
   }
+  // apps size their views from the root's coordinates in onCreate, so
+  // resolve them now instead of on the next refresh
+  lv_obj_update_layout(s.root);
 }
 
 void takeSnapshot(Slot &s) {
@@ -184,6 +187,8 @@ void open(AppId id, const Intent &in, bool push) {
     lv_obj_clear_flag(s.root, LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_foreground(s.root);
     if (in.action) s.app->onIntent(in);
+    // chrome first, so an app may override the home bar in onResume
+    if (s_hooks.setChrome) s_hooks.setChrome(!s.fullscreen);
     s.app->onResume();
   } else {
     while (s_slotCount >= kMaxAlive) { // destroy the least recently used paused app
@@ -207,11 +212,11 @@ void open(AppId id, const Intent &in, bool push) {
     s_slots[s_slotCount] = s;
     s_cur = s_slotCount++;
     app->onCreate(s.root, in);
+    if (s_hooks.setChrome) s_hooks.setChrome(!s_slots[s_cur].fullscreen);
     app->onResume();
   }
   Slot &cur = s_slots[s_cur];
   cur.used = ++s_tick;
-  if (s_hooks.setChrome) s_hooks.setChrome(!cur.fullscreen);
   animateIn(cur.root);
   pushRecent(id);
 }

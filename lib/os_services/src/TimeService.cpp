@@ -60,6 +60,25 @@ void setNtpServer(const char *server) {
 
 bool valid() { return time(nullptr) > 1704067200; } // 2024-01-01
 bool synced() { return s_synced; }
+
+void displayDate(struct tm &out) {
+  if (valid()) {
+    localNow(out);
+    return;
+  }
+  // __DATE__ is "Mmm dd yyyy"
+  static const char kMon[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
+  const char *d = __DATE__;
+  out = {};
+  out.tm_mon = 0;
+  for (int i = 0; i < 12; ++i)
+    if (strncmp(kMon + i * 3, d, 3) == 0) out.tm_mon = i;
+  out.tm_mday = atoi(d + 4);
+  out.tm_year = atoi(d + 7) - 1900;
+  out.tm_hour = 12;
+  out.tm_isdst = -1;
+  mktime(&out); // fills in the weekday
+}
 time_t now() { return time(nullptr); }
 
 void localNow(struct tm &out) {

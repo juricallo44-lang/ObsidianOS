@@ -27,7 +27,7 @@
 
 class Arduino_ST77922 : public Arduino_TFT {
 public:
-  // variant: 0 = Espressif vendor table (window 320x480), 1 = minimal OTP-default sequence
+  // variant: 0 = ES3C35P factory table, 1 = same with alternate voltages, 2 = minimal OTP-default sequence
   Arduino_ST77922(Arduino_DataBus *bus, uint8_t variant, bool ips, bool bgr, int16_t w = ST77922_TFTWIDTH,
                   int16_t h = ST77922_TFTHEIGHT, uint8_t col_offset = 0, uint8_t row_offset = 0);
 

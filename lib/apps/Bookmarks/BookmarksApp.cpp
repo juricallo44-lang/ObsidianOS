@@ -204,7 +204,7 @@ private:
       Ui::emptyState(list_, IconId::Bookmarks, "No bookmarks. Tap + or star a page in Browser.");
       return;
     }
-    Ui::label(list_, "Hold a bookmark to edit, move or delete it.", Theme::small());
+    Ui::labelWrap(list_, "Hold a bookmark to edit, move or delete it.", Theme::small());
   }
 
   void menu(int i) {
@@ -326,7 +326,7 @@ private:
       Ui::labelWrap(box, "No pages in Browser history that are not bookmarked yet.", Theme::muted());
       return;
     }
-    Ui::label(box, "Tap a page to bookmark it in the History folder.", Theme::small());
+    Ui::labelWrap(box, "Tap a page to bookmark it in the History folder.", Theme::small());
     for (int i = 0; i < n; ++i) {
       char host[64];
       hostOf(hist_[i].url, host, sizeof(host));

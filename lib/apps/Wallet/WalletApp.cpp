@@ -50,7 +50,7 @@ public:
     currency_ = Settings::get().currency % kCurrencyCount;
     load();
     struct tm now;
-    TimeService::localNow(now);
+    TimeService::displayDate(now);
     year_ = now.tm_year + 1900;
     month_ = now.tm_mon;
     Ui::header(root, "Wallet", LV_SYMBOL_PLUS, [](void *ud) { static_cast<WalletApp *>(ud)->edit(-1); }, this);
@@ -241,7 +241,7 @@ private:
                                   &ctx_[shown]);
       lv_obj_set_style_text_color(Ui::rowRight(row), t.income ? Theme::pal().success : Theme::pal().text, 0);
     }
-    if (!n) Ui::label(body_, "No transactions this month. Tap + to add one.", Theme::muted());
+    if (!n) Ui::labelWrap(body_, "No transactions this month. Tap + to add one.", Theme::muted());
     else if (n > shown) Ui::label(body_, "Showing the newest 120 of this month.", Theme::small());
 
     Ui::sectionTitle(body_, "Currency");

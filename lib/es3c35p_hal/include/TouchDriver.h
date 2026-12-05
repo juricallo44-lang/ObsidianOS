@@ -1,8 +1,10 @@
-// TouchDriver — capacitive touch over the shared I2C bus. The controller part
-// number is undocumented, so the protocol is a register-map table: a map is
-// rejected after TOUCH_INVALID_LIMIT consecutive invalid reads (out-of-range
-// coordinates, impossible counts, or INT asserted with zero valid points) and
-// the next candidate is tried.
+// TouchDriver — capacitive touch over the shared I2C bus. The ES3C35P uses a
+// Sitronix ST7123 at 0x55 (16-bit register addresses). Other register maps
+// stay as fallbacks: a map is rejected after TOUCH_INVALID_LIMIT consecutive
+// invalid reads (out-of-range coordinates, impossible counts, or, on the
+// 8-bit maps, INT asserted with zero valid points) and the next one is tried.
+// After two full rounds without a valid touch it stops switching and stays on
+// the preferred map.
 #pragma once
 #include <stdint.h>
 
@@ -14,9 +16,9 @@ struct TouchPoint {
 
 namespace TouchDriver {
 constexpr int kMaxPoints = 2;
-constexpr int kMapCount = 2;
+constexpr int kMapCount = 3;
 
-void resetPulse();                 // setup()-time: RST low 20 ms, high, wait 100 ms
+void resetPulse();                 // setup()-time: RST high 10 ms, low 100 ms, high, wait 200 ms
 bool begin(uint8_t preferredMap);  // probes 0x55 then 0x38, applies the map
 bool present();
 uint8_t address();
