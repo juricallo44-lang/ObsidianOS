@@ -35,6 +35,12 @@ void pickTime(const char *title, time_t initial, bool h24, TimeCb cb, void *ud);
 // Snackbar floating at the bottom of `parent` with an Undo button.
 void undoBar(lv_obj_t *parent, const char *text, Ui::Cb onUndo, void *ud, uint32_t ms = 4000);
 
+// ---- images
+// Write w x h pixels (LVGL colour format, row-major) as a 24-bit bottom-up BMP.
+bool saveBmp(const char *path, const lv_color_t *px, int w, int h);
+// Folder for user pictures: /sd/photos when the card is mounted, else /littlefs/photos.
+const char *photosDir();
+
 // ---- small text / date helpers
 // Local midnight of the day containing t.
 time_t dayStart(time_t t);

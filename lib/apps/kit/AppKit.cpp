@@ -1,6 +1,7 @@
 #include "AppKit.h"
 
 #include <ctype.h>
+#include <esp_heap_caps.h>
 #include <esp_random.h>
 #include <initializer_list>
 #include <math.h>
@@ -8,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "Storage.h"
 #include "TimeService.h"
 #include "os_logic/misc.h"
 
@@ -339,4 +341,52 @@ void firstLine(const char *text, char *out, size_t cap) {
   out[i] = 0;
   while (i > 0 && out[i - 1] == ' ') out[--i] = 0;
 }
+// ---------------------------------------------------------------- images
+bool saveBmp(const char *path, const lv_color_t *px, int w, int h) {
+  if (!px || w <= 0 || h <= 0) return false;
+  const uint32_t rowBytes = ((uint32_t)w * 3 + 3) & ~3u;
+  const uint32_t dataBytes = rowBytes * (uint32_t)h;
+  const uint32_t total = 54 + dataBytes;
+  uint8_t *buf = static_cast<uint8_t *>(heap_caps_calloc(1, total, MALLOC_CAP_SPIRAM));
+  if (!buf) return false;
+  auto u32 = [&](uint32_t o, uint32_t v) {
+    buf[o] = (uint8_t)v;
+    buf[o + 1] = (uint8_t)(v >> 8);
+    buf[o + 2] = (uint8_t)(v >> 16);
+    buf[o + 3] = (uint8_t)(v >> 24);
+  };
+  buf[0] = 'B';
+  buf[1] = 'M';
+  u32(2, total);
+  u32(10, 54);
+  u32(14, 40);
+  u32(18, (uint32_t)w);
+  u32(22, (uint32_t)h);
+  buf[26] = 1;
+  buf[28] = 24;
+  u32(34, dataBytes);
+  u32(38, 2835);
+  u32(42, 2835);
+  for (int y = 0; y < h; ++y) {
+    uint8_t *row = buf + 54 + (uint32_t)(h - 1 - y) * rowBytes;
+    for (int x = 0; x < w; ++x) {
+      uint32_t c = lv_color_to32(px[(size_t)y * (size_t)w + (size_t)x]);
+      row[x * 3 + 0] = (uint8_t)c;         // B
+      row[x * 3 + 1] = (uint8_t)(c >> 8);  // G
+      row[x * 3 + 2] = (uint8_t)(c >> 16); // R
+    }
+  }
+  char dir[128];
+  strlcpy(dir, path, sizeof(dir));
+  char *slash = strrchr(dir, '/');
+  if (slash && slash != dir) {
+    *slash = 0;
+    Storage::mkdirs(dir);
+  }
+  bool ok = Storage::writeAtomic(path, buf, total);
+  heap_caps_free(buf);
+  return ok;
+}
+
+const char *photosDir() { return Storage::sdMounted() ? SD_ROOT "/photos" : FS_ROOT "/photos"; }
 } // namespace Kit
