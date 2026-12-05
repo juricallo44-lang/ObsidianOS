@@ -528,6 +528,7 @@ void test_text_and_hash() {
 }
 
 void runVoipTests(); // test_voip.cpp
+void runWeatherTests(); // test_weather.cpp
 
 static int runAll() {
   UNITY_BEGIN();
@@ -557,6 +558,7 @@ static int runAll() {
   RUN_TEST(test_html_to_text);
   RUN_TEST(test_text_and_hash);
   runVoipTests();
+  runWeatherTests();
   return UNITY_END();
 }
 
