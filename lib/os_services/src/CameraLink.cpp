@@ -5,9 +5,14 @@
 #include <esp_heap_caps.h>
 #include <freertos/queue.h>
 #include <freertos/semphr.h>
-#include <jpeg_decoder.h>
+#include <lvgl.h> // for LVGL's TJpgDec only; no LVGL calls here (not the UI task)
 #include <string.h>
 #include <time.h>
+
+// The decoder that LVGL builds. Not esp_jpeg: esp_jpeg is written for the ROM
+// TJpgDec, but at link time its jd_prepare/jd_decomp resolve to LVGL's newer
+// copy, whose JDEC layout differs, and the first decode crashes.
+#include "src/extra/libs/sjpg/tjpgd.h"
 
 #include "CamCrypto.h"
 #include "EspNowHub.h"
@@ -38,7 +43,7 @@ constexpr uint32_t kSnapTimeoutMs = 12000;
 constexpr uint32_t kFrameStaleMs = 3000; // "Connected" needs a frame in the last 3 s
 constexpr uint8_t kStreamQuality = 0;    // 0 = the node's default
 constexpr int kRxDepth = 48;
-constexpr size_t kJpegWork = 3200;       // TJpgDec work area (JD_FASTDECODE 0)
+constexpr size_t kJpegWork = 4096;       // TJpgDec work area (JD_FASTDECODE 0 needs about 3.1 KB)
 const uint8_t kBcast[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
 
 struct Stored {
@@ -350,24 +355,55 @@ void stopStream() {
 }
 
 // ------------------------------------------------------------ frames
-bool decodeTo(const uint8_t *jpg, size_t len, uint8_t *out, size_t cap, esp_jpeg_image_scale_t scale, int &w, int &h) {
-  esp_jpeg_image_cfg_t cfg = {};
-  cfg.indata = const_cast<uint8_t *>(jpg);
-  cfg.indata_size = (uint32_t)len;
-  cfg.outbuf = out;
-  cfg.outbuf_size = (uint32_t)cap;
-  cfg.out_format = JPEG_IMAGE_FORMAT_RGB565;
-  cfg.out_scale = scale;
-  cfg.flags.swap_color_bytes = 1; // LV_COLOR_16_SWAP: high byte first
-  cfg.advanced.working_buffer = s_jpegWork;
-  cfg.advanced.working_buffer_size = kJpegWork;
-  esp_jpeg_image_output_t img = {};
-  if (esp_jpeg_get_image_info(&cfg, &img) != ESP_OK) return false;
-  int sw = img.width >> (int)scale, sh = img.height >> (int)scale;
-  if (sw <= 0 || sh <= 0 || (size_t)sw * (size_t)sh * 2 > cap) return false;
-  if (esp_jpeg_decode(&cfg, &img) != ESP_OK) return false;
-  w = img.width;
-  h = img.height;
+struct JpegIo {
+  const uint8_t *data;
+  size_t len;
+  size_t pos;
+  uint8_t *out; // RGB565, high byte first (LV_COLOR_16_SWAP)
+  int w, h;     // output size after scaling
+};
+
+size_t jpegIn(JDEC *jd, uint8_t *buf, size_t n) {
+  auto *io = static_cast<JpegIo *>(jd->device);
+  size_t left = io->len - io->pos;
+  if (n > left) n = left;
+  if (buf) memcpy(buf, io->data + io->pos, n);
+  io->pos += n;
+  return n;
+}
+
+int jpegOut(JDEC *jd, void *bitmap, JRECT *r) {
+  auto *io = static_cast<JpegIo *>(jd->device);
+  const uint8_t *s = static_cast<const uint8_t *>(bitmap); // RGB888 (JD_FORMAT 0)
+  int bw = r->right - r->left + 1;
+  int n = bw;
+  if (r->left + n > io->w) n = io->w - r->left;
+  for (int y = r->top; y <= r->bottom && y < io->h; ++y) {
+    uint8_t *d = io->out + ((size_t)y * (size_t)io->w + r->left) * 2;
+    for (int x = 0; x < n; ++x) {
+      const uint8_t *p = s + x * 3;
+      uint16_t c = (uint16_t)((p[0] & 0xF8) << 8 | (p[1] & 0xFC) << 3 | p[2] >> 3);
+      d[x * 2] = (uint8_t)(c >> 8);
+      d[x * 2 + 1] = (uint8_t)c;
+    }
+    s += (size_t)bw * 3;
+  }
+  return 1;
+}
+
+// Decodes a baseline JPEG to RGB565 (high byte first) at 1/2^scale size
+// (scale 0..3). w and h are the output size.
+bool decodeTo(const uint8_t *jpg, size_t len, uint8_t *out, size_t cap, uint8_t scale, int &w, int &h) {
+  if (!jpg || len < 4 || scale > 3) return false;
+  JDEC jd;
+  JpegIo io{jpg, len, 0, out, 0, 0};
+  if (jd_prepare(&jd, jpegIn, s_jpegWork, kJpegWork, &io) != JDR_OK) return false;
+  io.w = (jd.width + (1 << scale) - 1) >> scale;
+  io.h = (jd.height + (1 << scale) - 1) >> scale;
+  if (io.w <= 0 || io.h <= 0 || (size_t)io.w * (size_t)io.h * 2 > cap) return false;
+  if (jd_decomp(&jd, jpegOut, scale) != JDR_OK) return false;
+  w = io.w;
+  h = io.h;
   return true;
 }
 
@@ -401,7 +437,7 @@ void showFrame(const Node &n, uint32_t now) {
     int idx = 1 - s_shown;
     int w = 0, h = 0;
     if (decodeTo(s_asm.data(), s_asm.length(), reinterpret_cast<uint8_t *>(s_fb[idx]),
-                 (size_t)CameraLink::kFrameW * CameraLink::kFrameH * 2, JPEG_IMAGE_SCALE_0, w, h)) {
+                 (size_t)CameraLink::kFrameW * CameraLink::kFrameH * 2, 0, w, h)) {
       s_uiPending = true;
       if (EventBus::postUi(EventType::CamFrame, idx, w | h << 16)) {
         shown = true;
@@ -441,10 +477,10 @@ void saveSnapshot(const uint8_t *jpg, size_t len) {
     return;
   }
   int w = 0, h = 0;
-  esp_jpeg_image_scale_t sc = s_asm.res() == (uint8_t)Res::Qqvga ? JPEG_IMAGE_SCALE_1_2 : JPEG_IMAGE_SCALE_1_4;
+  uint8_t sc = s_asm.res() == (uint8_t)Res::Qqvga ? 1 : 2; // 80x60 thumbnail
   if (decodeTo(jpg, len, reinterpret_cast<uint8_t *>(snap->px), sizeof(snap->px), sc, w, h)) {
-    snap->w = (uint16_t)(w >> (int)sc);
-    snap->h = (uint16_t)(h >> (int)sc);
+    snap->w = (uint16_t)w;
+    snap->h = (uint16_t)h;
   }
   Log::printf("camera: snapshot %s (%u bytes)\n", snap->path, (unsigned)len);
   UiEvent ev;
