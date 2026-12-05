@@ -8,7 +8,7 @@ namespace {
 constexpr AppInfo kApps[] = {
     // Page 1 - communication & core
     OS_APP(Phone, "Phone", "Dialpad, call log, speed dial and real device-to-device intercom calls"),
-    OS_APP(Messages, "Messages", "Chat with nearby ObsidianOS devices over ESP-NOW or your LAN"),
+    OS_APP(Messages, "Messages", "Chat with nearby PocketlumeOS devices over ESP-NOW or your LAN"),
     OS_APP(Weather, "Weather", "Current conditions, 24 h chart and 7-day forecast from Open-Meteo"),
     OS_APP(News, "News", "Hacker News stories, comments and a readable article view"),
     OS_APP(Clock, "Clock", "World clocks, alarms, stopwatch with laps and a countdown timer"),
@@ -16,7 +16,7 @@ constexpr AppInfo kApps[] = {
     OS_APP(Notes, "Notes", "Plain-text notes with search, saved on the device"),
     OS_APP(Files, "Files", "Browse, copy, move and rename files on flash and the SD card"),
     OS_APP(Calendar, "Calendar", "Month view with events and agenda"),
-    OS_APP(Contacts, "Contacts", "People with phone, email and linked ObsidianOS devices"),
+    OS_APP(Contacts, "Contacts", "People with phone, email and linked PocketlumeOS devices"),
     OS_APP(Mail, "Mail", "LAN Mail - device to device, not internet email"),
     OS_APP(Browser, "Browser", "Text-mode web browser with history and bookmarks"),
     // Page 2 - productivity & life

@@ -1,4 +1,4 @@
-// ChatService — device-to-device messaging between ObsidianOS units:
+// ChatService — device-to-device messaging between PocketlumeOS units:
 // ESP-NOW (always, radio stays on even with Wi-Fi "off") and UDP broadcast
 // on the LAN (port 4210 chat/intercom, 4211 mail) while associated.
 // Packets carry magic 0x4F53; unicast text, call signalling and mail chunks

@@ -243,7 +243,7 @@ private:
     lv_obj_t *nm = Ui::label(tc, s.nick, Theme::title());
     lv_label_set_long_mode(nm, LV_LABEL_LONG_DOT);
     lv_obj_set_width(nm, lv_pct(100));
-    Ui::label(tc, "ObsidianOS on ES3C35P", Theme::small());
+    Ui::label(tc, "PocketlumeOS on ES3C35P", Theme::small());
 
     char wifiSub[48];
     if (!s.wifiOn)
@@ -294,7 +294,7 @@ private:
                   },
                   this);
     if (!s.wifiOn) {
-      Ui::labelWrap(body_, "Wi-Fi is off. Messages, Mail and calls between ObsidianOS devices still work over ESP-NOW.",
+      Ui::labelWrap(body_, "Wi-Fi is off. Messages, Mail and calls between PocketlumeOS devices still work over ESP-NOW.",
                     Theme::small());
       return;
     }
@@ -864,7 +864,7 @@ private:
     Ui::avatar(c, s.nick, 1, 72);
     Ui::label(c, s.nick, Theme::title());
     Ui::sectionTitle(body_, "Nickname");
-    Ui::labelWrap(body_, "Shown to other ObsidianOS devices in Messages, Mail and calls.", Theme::small());
+    Ui::labelWrap(body_, "Shown to other PocketlumeOS devices in Messages, Mail and calls.", Theme::small());
     lv_obj_t *r = Ui::row(body_, 8);
     lv_obj_set_width(r, lv_pct(100));
     nickInput_ = Ui::input(r, "Nickname", Ui::InputKind::Text, sizeof(s.nick) - 1);

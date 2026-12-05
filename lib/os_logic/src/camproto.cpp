@@ -430,6 +430,7 @@ void sha256(const uint8_t *data, size_t len, uint8_t out[32]) {
 }
 
 void deriveLinkKey(const uint8_t shared[32], const uint8_t deviceMac[6], const uint8_t nodeMac[6], uint8_t key[kKeyLen]) {
+  // Fixed wire constant from before the rename: both sides must derive the same key.
   static const char kLabel[] = "ObsidianOS camera link";
   uint8_t buf[sizeof(kLabel) - 1 + 32 + 12];
   size_t n = 0;

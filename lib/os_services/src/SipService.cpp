@@ -35,7 +35,7 @@ using SipService::Transport;
 namespace {
 // ---------------------------------------------------------------- constants
 constexpr const char *kNs = "sip";
-constexpr const char *kUserAgent = "ObsidianOS/1.0";
+constexpr const char *kUserAgent = "PocketlumeOS/1.0";
 constexpr const char *kAllow = "INVITE, ACK, CANCEL, BYE, OPTIONS, INFO";
 constexpr const char *kStunHost = "stun.linphone.org";
 constexpr uint16_t kStunPort = 3478;

@@ -1,4 +1,4 @@
-ObsidianOS internal storage (LittleFS)
+PocketlumeOS internal storage (LittleFS)
 
 This image is written with `pio run -t uploadfs`. Uploading it replaces the
 whole internal file system, including notes, messages, mail and photos saved

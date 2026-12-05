@@ -1,4 +1,4 @@
-// ObsidianOS — boot sequence (§3) and task creation (§4.1). Everything after
+// PocketlumeOS — boot sequence (§3) and task creation (§4.1). Everything after
 // setup() runs in the FreeRTOS tasks; loop() deletes itself.
 #include <Arduino.h>
 #include <esp_chip_info.h>
@@ -109,7 +109,7 @@ void setup() {
   Display::Config cfg{set.lcdVar, set.inv, set.bgr, set.swap};
   Display::begin(cfg);
   if (!psramOk) {
-    Display::fatal("PSRAM missing", "ObsidianOS needs the 8 MB OPI PSRAM. Check the board_build.psram_type "
+    Display::fatal("PSRAM missing", "PocketlumeOS needs the 8 MB OPI PSRAM. Check the board_build.psram_type "
                                     "and memory_type settings in platformio.ini.");
     for (;;) delay(1000);
   }

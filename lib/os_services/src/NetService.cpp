@@ -364,7 +364,7 @@ void doGet(const NetRequest &r) {
   cfg.buffer_size_tx = 1024;
   // "Mobile" gets the phone layout from sites that check for it, without
   // claiming to be a full browser (which tends to bring script-only pages)
-  cfg.user_agent = "Mozilla/5.0 (Linux; ESP32-S3) ObsidianOS/1.0 Mobile";
+  cfg.user_agent = "Mozilla/5.0 (Linux; ESP32-S3) PocketlumeOS/1.0 Mobile";
   esp_http_client_handle_t c = esp_http_client_init(&cfg);
   int32_t status = NetService::kErrConnect;
   size_t got = 0;

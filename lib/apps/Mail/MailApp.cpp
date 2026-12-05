@@ -229,7 +229,7 @@ private:
       addRow(i, h, q[0] != 0);
     }
     if (n == 0) {
-      static const char *const kEmpty[kFolders] = {"No mail yet. Other ObsidianOS devices on your LAN can mail you.",
+      static const char *const kEmpty[kFolders] = {"No mail yet. Other PocketlumeOS devices on your LAN can mail you.",
                                                    "Nothing sent yet.", "No drafts.", "Trash is empty."};
       Ui::emptyState(list_, IconId::Mail, q[0] ? "No mail matches your search." : kEmpty[folder_]);
     }
@@ -606,7 +606,7 @@ private:
       macToStr(c.mac, s);
       add(c.mac, c.name, s);
     }
-    if (k == 0) Ui::labelWrap(col, "No devices yet. Add a contact with an ObsidianOS address, or enter one.", Theme::muted());
+    if (k == 0) Ui::labelWrap(col, "No devices yet. Add a contact with an PocketlumeOS address, or enter one.", Theme::muted());
     Ui::button(col, "Enter device address", false,
                [](void *ud) {
                  Ui::closeModal();

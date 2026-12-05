@@ -500,7 +500,7 @@ private:
                         self->callBack(i);
                       } else if (k == 1) {
                         if (!macSet(e.mac)) {
-                          Toast::show(ToastKind::Info, "Messages need an ObsidianOS device (intercom contact)");
+                          Toast::show(ToastKind::Info, "Messages need an PocketlumeOS device (intercom contact)");
                           return;
                         }
                         char hex[13];

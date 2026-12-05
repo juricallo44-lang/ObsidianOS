@@ -1,5 +1,5 @@
-# Name the build outputs ObsidianOS.bin / ObsidianOS.factory.bin / ObsidianOS.elf
+# Name the build outputs PocketlumeOS.bin / PocketlumeOS.factory.bin / PocketlumeOS.elf
 # instead of the default "firmware".
 Import("env")
 
-env.Replace(PROGNAME="ObsidianOS")
+env.Replace(PROGNAME="PocketlumeOS")

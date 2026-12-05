@@ -80,7 +80,7 @@ struct Contact {
   char phone[24];
   char email[48];
   char note[64];
-  uint8_t mac[6];   // linked Obsidian peer (all zero = none)
+  uint8_t mac[6];   // linked Pocketlume peer (all zero = none)
   char sip[64];     // SIP address for internet calls ("alice" or "alice@sip.example.org"; "" = none)
   bool fav;
   uint8_t color;    // avatar palette index

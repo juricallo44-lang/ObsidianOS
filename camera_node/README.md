@@ -1,7 +1,7 @@
-# ObsidianOS camera node
+# PocketlumeOS camera node
 
 Firmware for a wireless camera: an ESP32-S3 with an OV7670 sensor. It finds
-ObsidianOS devices in range over ESP-NOW, pairs with them, and streams JPEG
+PocketlumeOS devices in range over ESP-NOW, pairs with them, and streams JPEG
 frames to the Camera app.
 
 - 320x240 (QVGA) or 160x120 (QQVGA, more frames per second)
@@ -57,7 +57,7 @@ and `CAM_LED_RGB` (1 = WS2812, 0 = plain LED). Set `CAM_LED_PIN` to -1 for none.
 
 | LED | Meaning |
 |---|---|
-| Blue blink | Searching for ObsidianOS devices |
+| Blue blink | Searching for PocketlumeOS devices |
 | Blue | Found devices, not linked to a paired one |
 | Green | Linked to a paired device |
 | Red | Streaming or sending a snapshot |
@@ -81,9 +81,9 @@ Modules with quad PSRAM (N8R2, N4R2) need `memory_type = qio_qspi` and
 ## Pairing
 
 1. Power the node. It hops channels 1–13 and announces itself.
-2. Open **Camera** on the ObsidianOS device. The node shows up under
+2. Open **Camera** on the PocketlumeOS device. The node shows up under
    **Nodes**; tap **Connect**.
-3. ObsidianOS asks "Camera node <name> wants to connect". Tap **Allow**.
+3. PocketlumeOS asks "Camera node <name> wants to connect". Tap **Allow**.
 
 A node accepts new pairings while it has none, for 5 minutes after power-on,
 and for 5 minutes after a press of BOOT (`CAM_PAIR_BUTTON`, GPIO 0; -1 = none).
@@ -95,7 +95,7 @@ on the device; the node removes the device too.
 ## How it finds the device
 
 While searching, the node spends about 200 ms on each channel. On each channel
-it broadcasts a hello and sends a heartbeat to every paired device. ObsidianOS
+it broadcasts a hello and sends a heartbeat to every paired device. PocketlumeOS
 answers a hello on its current channel; a paired device's radio acknowledges
 the heartbeat. Either locks the node to that channel. When a device joins a
 Wi-Fi network its channel changes: its heartbeats report the new channel and

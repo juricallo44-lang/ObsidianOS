@@ -97,7 +97,7 @@ void buildSplash() {
   lv_obj_set_style_radius(tile, 30, 0);
   lv_obj_set_size(tile, 112, 112);
   lv_obj_align(tile, LV_ALIGN_CENTER, 0, -50);
-  // faceted obsidian gem: outline + two facet lines in ink colour
+  // faceted gem: outline + two facet lines in ink colour
   static const lv_point_t kOutline[] = {{28, 0}, {56, 0}, {78, 26}, {42, 76}, {6, 26}, {28, 0}};
   static const lv_point_t kFacetA[] = {{6, 26}, {78, 26}};
   static const lv_point_t kFacetB[] = {{28, 0}, {36, 26}, {42, 76}, {48, 26}, {56, 0}};
@@ -115,7 +115,7 @@ void buildSplash() {
   }
   lv_obj_t *name = lv_label_create(s_splash);
   lv_obj_add_style(name, Theme::big(), 0);
-  lv_label_set_text(name, "ObsidianOS");
+  lv_label_set_text(name, "PocketlumeOS");
   lv_obj_align(name, LV_ALIGN_CENTER, 0, 40);
   lv_obj_t *ver = lv_label_create(s_splash);
   lv_obj_add_style(ver, Theme::small(), 0);

@@ -243,7 +243,7 @@ private:
       threadRow(shown++, t, false);
     }
     if (shown == 1)
-      Ui::labelWrap(body_, "No conversations yet. Devices running ObsidianOS nearby appear under Online now.", Theme::muted());
+      Ui::labelWrap(body_, "No conversations yet. Devices running PocketlumeOS nearby appear under Online now.", Theme::muted());
   }
 
   void threadRow(int idx, const ChatThread &t, bool broadcast) {
@@ -509,7 +509,7 @@ private:
     lastDay_ = -1;
     int n = msgs_ ? ChatStore::load(cur_, msgs_, kLoad) : 0;
     if (n == 0) {
-      Ui::labelWrap(list_, macIsBroadcast(cur_) ? "Messages here reach every ObsidianOS device in range."
+      Ui::labelWrap(list_, macIsBroadcast(cur_) ? "Messages here reach every PocketlumeOS device in range."
                                                : "No messages yet. Say hello!",
                     Theme::muted());
     }

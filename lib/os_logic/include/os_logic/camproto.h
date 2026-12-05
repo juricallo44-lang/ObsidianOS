@@ -1,4 +1,4 @@
-// camproto — the ESP-NOW protocol between ObsidianOS devices and wireless
+// camproto — the ESP-NOW protocol between PocketlumeOS devices and wireless
 // camera nodes (an ESP32-S3 with an OV7670, firmware in camera_node/).
 // Pure code, shared by both sides and tested on the host.
 //

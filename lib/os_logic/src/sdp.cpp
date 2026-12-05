@@ -137,7 +137,7 @@ size_t buildSdp(char *out, size_t cap, const char *addr, uint16_t port, uint32_t
     }
     len += (size_t)n;
   };
-  put("v=0\r\no=- %u %u IN IP4 %s\r\ns=ObsidianOS\r\nc=IN IP4 %s\r\nt=0 0\r\nm=audio %u RTP/AVP", (unsigned)sessionId,
+  put("v=0\r\no=- %u %u IN IP4 %s\r\ns=PocketlumeOS\r\nc=IN IP4 %s\r\nt=0 0\r\nm=audio %u RTP/AVP", (unsigned)sessionId,
       (unsigned)version, addr, addr, (unsigned)port);
   for (int i = 0; i < payloadCount; ++i) put(" %d", payloads[i]);
   if (telEventPt >= 0) put(" %d", telEventPt);

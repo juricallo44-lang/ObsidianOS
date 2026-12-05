@@ -189,7 +189,7 @@ private:
     Ctx *x = ctxFor(c.id);
     if (!x) return;
     Ui::RowOpts o;
-    o.subtitle = c.phone[0] ? c.phone : (c.email[0] ? c.email : (macSet(c.mac) ? "Obsidian device" : ""));
+    o.subtitle = c.phone[0] ? c.phone : (c.email[0] ? c.email : (macSet(c.mac) ? "Pocketlume device" : ""));
     lv_obj_t *row = Ui::listRow(rows_, c.name, o,
                                 [](void *ud) {
                                   Ctx *x = static_cast<Ctx *>(ud);
@@ -239,7 +239,7 @@ private:
       lv_obj_set_flex_grow(btn, 1);
       if (!a.enabled) lv_obj_add_state(btn, LV_STATE_DISABLED);
     }
-    if (!hasMac) Ui::labelWrap(b, "Text and Mail need the contact's Obsidian device MAC.", Theme::small());
+    if (!hasMac) Ui::labelWrap(b, "Text and Mail need the contact's Pocketlume device MAC.", Theme::small());
     if (c.sip[0]) {
       lv_obj_t *ic = Ui::button(b, LV_SYMBOL_CALL " Internet call", false, [](void *ud) { static_cast<ContactsApp *>(ud)->sipCall(); }, this);
       lv_obj_set_width(ic, lv_pct(100));
@@ -343,7 +343,7 @@ private:
     mecardAppend(card, sizeof(card), "TEL", c.phone);
     mecardAppend(card, sizeof(card), "EMAIL", c.email);
     if (macSet(c.mac)) {
-      char m[32] = "OBSIDIAN ";
+      char m[32] = "POCKETLUME ";
       char hex[13];
       macToHex(c.mac, hex);
       strlcat(m, hex, sizeof(m));
@@ -369,14 +369,14 @@ private:
     Ui::label(col, s.nick, Theme::title());
     Ui::label(col, m, Theme::muted());
     Ui::labelWrap(box,
-                  "Other ObsidianOS devices can add this MAC to a contact to call, text and mail you. Change the "
+                  "Other PocketlumeOS devices can add this MAC to a contact to call, text and mail you. Change the "
                   "nickname in Settings > Profile.",
                   Theme::small());
     lv_obj_t *qr = Ui::button(box, "Show QR", true,
                               [](void *) {
                                 uint8_t mac[6];
                                 ChatService::myMac(mac);
-                                char hex[13], note[32] = "OBSIDIAN ";
+                                char hex[13], note[32] = "POCKETLUME ";
                                 macToHex(mac, hex);
                                 strlcat(note, hex, sizeof(note));
                                 char card[128] = "MECARD:";

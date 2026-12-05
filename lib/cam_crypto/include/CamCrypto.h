@@ -1,5 +1,5 @@
 // CamCrypto — the X25519 key agreement both ends of a camera link run when a
-// node is paired (mbedtls, ESP32 only). Shared by ObsidianOS (CameraLink) and
+// node is paired (mbedtls, ESP32 only). Shared by PocketlumeOS (CameraLink) and
 // the camera node firmware (camera_node/), so both derive keys the same way.
 // The derived 16-byte key becomes the ESP-NOW LMK of the pair (see
 // oslogic::cam::deriveLinkKey); the private key is used once and wiped.
@@ -7,7 +7,7 @@
 #include <stdint.h>
 
 namespace CamCrypto {
-// ESP-NOW primary master key: the same on every ObsidianOS device and node.
+// ESP-NOW primary master key: the same on every PocketlumeOS device and node.
 // It only wraps the per-pair LMKs inside the Wi-Fi driver; secrecy comes from
 // the LMK, which never goes over the air.
 extern const uint8_t kPmk[16];

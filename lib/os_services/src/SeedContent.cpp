@@ -12,9 +12,9 @@
 namespace {
 
 // ------------------------------------------------------------------ books
-// Retellings of Aesop's fables (public domain), written fresh for ObsidianOS.
+// Retellings of Aesop's fables (public domain), written fresh for PocketlumeOS.
 const char kFables[] = R"TXT(Fables Retold
-Retold from Aesop for ObsidianOS
+Retold from Aesop for PocketlumeOS
 
 1. The Tortoise and the Hare
 
@@ -97,9 +97,9 @@ Then one evening a real wolf slipped out of the trees. The boy ran down the hill
 Moral: A liar is not believed even when he tells the truth.
 )TXT";
 
-// Original story, written for ObsidianOS.
+// Original story, written for PocketlumeOS.
 const char kLighthouse[] = R"TXT(The Lighthouse Radio
-An original story for ObsidianOS
+An original story for PocketlumeOS
 
 The lighthouse on Kestrel Point had not been kept by a person for eleven years. A machine turned the lamp, a machine logged the weather, and once a month a boat came out with fuel and a technician who never stayed past the afternoon tide.
 
@@ -146,8 +146,8 @@ He looked at the chart, at the pencil marks on the logbook, at her face. He did 
 THE END
 )TXT";
 
-const char kTinyGuide[] = R"TXT(Pocket Guide to ObsidianOS
-Written for ObsidianOS
+const char kTinyGuide[] = R"TXT(Pocket Guide to PocketlumeOS
+Written for PocketlumeOS
 
 Welcome. This little book explains the gestures and shortcuts of your device.
 
@@ -167,7 +167,7 @@ Reading
 In Books, tap the right side of a page to turn forward and the left side to go back. Tap the middle to show the menu with the font size and the page slider. Your place is remembered.
 
 Honesty about hardware
-This board has no camera, no cellular modem and no compass sensor. Apps that would normally use them tell you so. Phone and Messages talk to other ObsidianOS devices nearby over the air. Compass works if you connect a QMC5883L or HMC5883L module, and otherwise shows the direction of the sun from the clock and your city.
+This board has no camera, no cellular modem and no compass sensor. Apps that would normally use them tell you so. Phone and Messages talk to other PocketlumeOS devices nearby over the air. Compass works if you connect a QMC5883L or HMC5883L module, and otherwise shows the direction of the sun from the clock and your city.
 
 Enjoy your device.
 )TXT";

@@ -19,7 +19,7 @@ struct SysSettings {
   uint8_t ledBr = 40;
   uint8_t tempUnit = 0;     // 0 C, 1 F
   char ntp[48] = "pool.ntp.org";
-  char nick[17] = "Obsidian";
+  char nick[17] = "Pocketlume";
   bool pinOn = false;
   uint8_t pinSalt[16] = {0};
   uint8_t pinHash[32] = {0};

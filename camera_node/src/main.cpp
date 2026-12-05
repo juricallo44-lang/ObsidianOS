@@ -1,4 +1,4 @@
-// ObsidianOS camera node: an ESP32-S3 with an OV7670 that finds ObsidianOS
+// PocketlumeOS camera node: an ESP32-S3 with an OV7670 that finds PocketlumeOS
 // devices over ESP-NOW and streams JPEG frames to the one that asks.
 //
 // Tasks: loop() (Arduino task) runs discovery, pairing, commands and sending;
@@ -6,7 +6,7 @@
 // the next frame overlaps sending the current one. The ESP-NOW callbacks only
 // queue packets and count send results.
 //
-// Protocol: lib/os_logic/include/os_logic/camproto.h (shared with ObsidianOS).
+// Protocol: lib/os_logic/include/os_logic/camproto.h (shared with PocketlumeOS).
 #include <Arduino.h>
 #include <Preferences.h>
 #include <WiFi.h>
@@ -840,7 +840,7 @@ void setup() {
   g_scan.begin(millis());
   char m[18];
   macStr(g_mac, m);
-  Serial.printf("node: %s (%s), %d paired device(s), searching for ObsidianOS devices\n", g_name, m, g_nTrusted);
+  Serial.printf("node: %s (%s), %d paired device(s), searching for PocketlumeOS devices\n", g_name, m, g_nTrusted);
 }
 
 void loop() {

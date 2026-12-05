@@ -15,7 +15,7 @@ enum class AppId : uint8_t {
   Count
 };
 constexpr int kAppCount = (int)AppId::Count;
-static_assert(kAppCount == 44, "ObsidianOS ships exactly 44 apps");
+static_assert(kAppCount == 44, "PocketlumeOS ships exactly 44 apps");
 
 struct Intent {
   const char *action = nullptr; // "dial", "thread", "compose", "open_url", "open_path", "create", "mecard", ...

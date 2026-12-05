@@ -175,7 +175,7 @@ private:
     lv_obj_t *hero = Ui::card(body_);
     lv_obj_set_flex_flow(hero, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(hero, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    Ui::label(hero, "ObsidianOS", Theme::big());
+    Ui::label(hero, "PocketlumeOS", Theme::big());
     lv_obj_t *sub = Ui::labelWrap(hero, "44 apps for the ES3C35P (ESP32-S3, 320 x 480)", Theme::small());
     lv_obj_set_style_text_align(sub, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_t *c = section("Live telemetry (1 s)");
@@ -847,7 +847,7 @@ private:
     lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN);
     Ui::labelWrap(c,
                   "\xE2\x80\xA2 Long-press a launcher tile to learn what the app does.\n"
-                  "\xE2\x80\xA2 Messages, Mail and calls reach other ObsidianOS devices nearby over ESP-NOW, no "
+                  "\xE2\x80\xA2 Messages, Mail and calls reach other PocketlumeOS devices nearby over ESP-NOW, no "
                   "router needed.\n"
                   "\xE2\x80\xA2 Put music (WAV), photos and books on a FAT32 SD card in /music, /photos and /books.\n"
                   "\xE2\x80\xA2 Wrong colours or touch? The Screen and Hardware tabs fix both without rebuilding.",

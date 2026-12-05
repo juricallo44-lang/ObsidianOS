@@ -271,7 +271,7 @@ void showStep(int step) {
   SysSettings set = Settings::get();
   switch (step) {
   case Welcome:
-    heading("Welcome to ObsidianOS",
+    heading("Welcome to PocketlumeOS",
             "A pocket smartphone OS with 44 apps. A few quick steps and you're in.\n\n"
             "Gestures: tap the bar at the bottom to go home, swipe up on it for recent apps, "
             "swipe right from the left edge to go back, pull down from the top for quick controls.",
@@ -279,7 +279,7 @@ void showStep(int step) {
     break;
   case Look: buildLook(); break;
   case Name:
-    heading("Your name", "Shown to nearby ObsidianOS devices in Messages, Phone and Mail.", IconId::Person);
+    heading("Your name", "Shown to nearby PocketlumeOS devices in Messages, Phone and Mail.", IconId::Person);
     s_nameTa = Ui::input(s_page, "Nickname", Ui::InputKind::Text, 16);
     lv_textarea_set_text(s_nameTa, set.nick);
     Ui::onInputDone(s_nameTa, nextCb, nullptr);

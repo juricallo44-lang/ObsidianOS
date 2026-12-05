@@ -85,7 +85,7 @@ void begin() {
   p.getString("ntp", c.ntp, sizeof(c.ntp));
   if (!c.ntp[0]) strcpy(c.ntp, "pool.ntp.org");
   p.getString("nick", c.nick, sizeof(c.nick));
-  if (!c.nick[0]) strcpy(c.nick, "Obsidian");
+  if (!c.nick[0]) strcpy(c.nick, "Pocketlume");
   c.pinOn = p.getBool("pin_on", false);
   p.getBytes("pin_salt", c.pinSalt, sizeof(c.pinSalt));
   p.getBytes("pin_hash", c.pinHash, sizeof(c.pinHash));
