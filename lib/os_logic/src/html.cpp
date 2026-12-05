@@ -141,6 +141,52 @@ bool imageSrc(const char *a, const char *end, char *out, size_t cap) {
   return false;
 }
 
+// Attribute present, with or without a value ("checked", "selected").
+bool hasAttr(const char *s, const char *end, const char *attr) {
+  size_t al = strlen(attr);
+  for (const char *p = s; p + al <= end; ++p) {
+    if (strncasecmp(p, attr, al) || (p != s && !isspace((unsigned char)p[-1]))) continue;
+    char after = p + al < end ? p[al] : '>';
+    if (after == '=' || after == '>' || after == '/' || isspace((unsigned char)after)) return true;
+  }
+  return false;
+}
+
+void lowerCopy(const char *v, size_t vl, char *out, size_t cap) {
+  size_t k = 0;
+  for (size_t i = 0; i < vl && k + 1 < cap; ++i) out[k++] = (char)tolower((unsigned char)v[i]);
+  out[k] = 0;
+}
+
+// Value a <select> submits: its selected option, else the first one. Option
+// value attribute, else the option's text. from points just past "<select ...>".
+void selectValue(const char *from, const char *end, char *out, size_t cap) {
+  out[0] = 0;
+  const char *close = from;
+  while (close + 8 < end && strncasecmp(close, "</select", 8)) ++close;
+  bool haveFirst = false;
+  for (const char *p = from; p < close; ++p) {
+    if (*p != '<' || strncasecmp(p + 1, "option", 6)) continue;
+    const char *gt = static_cast<const char *>(memchr(p, '>', (size_t)(close - p)));
+    if (!gt) break;
+    bool selected = hasAttr(p + 7, gt, "selected");
+    if (haveFirst && !selected) continue;
+    const char *v;
+    size_t vl;
+    if (findAttr(p + 7, gt, "value", v, vl)) {
+      attrText(v, vl, out, cap);
+    } else {
+      const char *t = gt + 1, *te = t;
+      while (te < close && *te != '<') ++te;
+      while (t < te && isspace((unsigned char)*t)) ++t;
+      while (te > t && isspace((unsigned char)te[-1])) --te;
+      attrText(t, (size_t)(te - t), out, cap);
+    }
+    haveFirst = true;
+    if (selected) return;
+  }
+}
+
 // Pixel size attribute; 0 when absent or not in pixels ("50%").
 int sizeAttr(const char *a, const char *end, const char *name) {
   const char *v;
@@ -176,7 +222,50 @@ size_t decodeEntity(const char *name, size_t nl, char *out) {
   return 0;
 }
 
-size_t htmlToText(const char *html, size_t len, char *out, size_t cap, HtmlLinkSink *links, HtmlImageSink *images) {
+bool formGetUrl(const char *action, const char *const *names, const char *const *values, int n, char *out,
+                size_t cap) {
+  if (!cap) return false;
+  size_t k = 0;
+  for (const char *a = action; *a && *a != '?' && *a != '#'; ++a) {
+    if (k + 1 >= cap) return false;
+    out[k++] = *a;
+  }
+  static const char kHex[] = "0123456789ABCDEF";
+  bool first = true;
+  for (int i = 0; i < n; ++i) {
+    if (!names[i] || !names[i][0]) continue;
+    if (k + 1 >= cap) return false;
+    out[k++] = first ? '?' : '&';
+    first = false;
+    for (int part = 0; part < 2; ++part) {
+      const char *s = part == 0 ? names[i] : (values[i] ? values[i] : "");
+      if (part == 1) {
+        if (k + 1 >= cap) return false;
+        out[k++] = '=';
+      }
+      for (; *s; ++s) {
+        unsigned char c = (unsigned char)*s;
+        if (isalnum(c) || c == '-' || c == '_' || c == '.' || c == '*') {
+          if (k + 1 >= cap) return false;
+          out[k++] = (char)c;
+        } else if (c == ' ') {
+          if (k + 1 >= cap) return false;
+          out[k++] = '+';
+        } else {
+          if (k + 3 >= cap) return false;
+          out[k++] = '%';
+          out[k++] = kHex[c >> 4];
+          out[k++] = kHex[c & 15];
+        }
+      }
+    }
+  }
+  out[k] = 0;
+  return true;
+}
+
+size_t htmlToText(const char *html, size_t len, char *out, size_t cap, HtmlLinkSink *links, HtmlImageSink *images,
+                  HtmlFormSink *forms) {
   if (!cap) return 0;
   // first pass writes raw UTF-8 into out; sanitised in place at the end
   Writer w{out, cap};
@@ -196,8 +285,31 @@ size_t htmlToText(const char *html, size_t len, char *out, size_t cap, HtmlLinkS
   int pendingRef = 0; // its [n] is written before the anchor's first visible character
   int quoteDepth = 0;
   bool inCaption = false;
+  // tables (rich): the row being written on one line
+  int tableDepth = 0;
+  bool rowOpen = false;
+  // forms (rich + forms sink)
+  if (!rich) forms = nullptr;
+  int formCount = 0, fieldCount = 0;
+  int curForm = 0;
+  bool curPost = false;
+  auto addField = [&](HtmlFieldKind kind, const char *name, const char *value, const char *hint) -> int {
+    if (!forms || !curForm) return 0;
+    HtmlField f{curForm, kind, name, value, hint};
+    if (!forms->field(forms->ctx, fieldCount + 1, f)) {
+      forms = nullptr;
+      return 0;
+    }
+    return ++fieldCount;
+  };
+  // Paragraph-level break; inside a table row only a space, so the row stays one line.
+  auto blockBreak = [&](int want) {
+    if (rowOpen) w.text(" ", 1);
+    else w.newline(want);
+  };
   // Called before each visible character: line-start markers, then a pending [n].
   auto startText = [&]() {
+    if (pendingHeading && rowOpen) pendingHeading = false; // headings inside a table cell stay plain
     if (pendingHeading) {
       w.raw(headingMarker);
       pendingHeading = false;
@@ -215,6 +327,7 @@ size_t htmlToText(const char *html, size_t len, char *out, size_t cap, HtmlLinkS
   };
   // A marker line of its own: marker byte, optional number.
   auto markerLine = [&](char marker, int number) {
+    rowOpen = false; // a picture or field inside a table ends its row line
     w.newline(2);
     w.raw(marker);
     if (number > 0) {
@@ -257,6 +370,7 @@ size_t htmlToText(const char *html, size_t len, char *out, size_t cap, HtmlLinkS
       bool skipped = false;
       if (!closing) {
         for (const char *s : kSkip) {
+          if (forms && !strcmp(s, "form")) continue; // read the form instead
           if (tagIs(t, tl, s)) {
             if (gt[-1] != '/') {
               skipDepth = 1;
@@ -268,21 +382,113 @@ size_t htmlToText(const char *html, size_t len, char *out, size_t cap, HtmlLinkS
           }
         }
       }
+      if (!skipped && forms && !closing && (tagIs(t, tl, "textarea") || tagIs(t, tl, "select") || tagIs(t, tl, "button"))) {
+        // form controls: report them, never show their inner text
+        char name[64], val[128], hint[64];
+        const char *v;
+        size_t vl;
+        name[0] = val[0] = hint[0] = 0;
+        if (findAttr(te, gt, "name", v, vl)) attrText(v, vl, name, sizeof(name));
+        if (tagIs(t, tl, "textarea")) {
+          if (findAttr(te, gt, "placeholder", v, vl)) attrText(v, vl, hint, sizeof(hint));
+          int idx = addField(HtmlFieldKind::Text, name, "", hint);
+          if (idx && !curPost) markerLine(kFieldMarker, idx);
+        } else if (tagIs(t, tl, "select")) {
+          selectValue(gt + 1, end, val, sizeof(val));
+          if (name[0]) addField(HtmlFieldKind::Hidden, name, val, "");
+        } else {
+          char type[16] = "submit";
+          if (findAttr(te, gt, "type", v, vl)) lowerCopy(v, vl, type, sizeof(type));
+          if (findAttr(te, gt, "value", v, vl)) attrText(v, vl, val, sizeof(val));
+          if (!strcmp(type, "submit") && name[0]) addField(HtmlFieldKind::Submit, name, val, "");
+        }
+        if (gt[-1] != '/') {
+          skipDepth = 1;
+          skipTag = tagIs(t, tl, "textarea") ? "textarea" : (tagIs(t, tl, "select") ? "select" : "button");
+          skipTagLen = tl;
+        }
+        p = gt + 1;
+        continue;
+      }
       if (!skipped) {
         if (tagIs(t, tl, "br")) {
+          if (rowOpen) {
+            w.text(" ", 1);
+          } else {
+            w.newline(1);
+            w.newlines = 0;
+            w.raw('\n');
+            w.newlines = 1;
+          }
+        } else if (forms && tagIs(t, tl, "form")) {
+          if (closing) {
+            curForm = 0;
+          } else {
+            char action[300], method[8];
+            const char *v;
+            size_t vl;
+            action[0] = method[0] = 0;
+            if (findAttr(te, gt, "action", v, vl)) attrText(v, vl, action, sizeof(action));
+            if (findAttr(te, gt, "method", v, vl)) lowerCopy(v, vl, method, sizeof(method));
+            curPost = !strcmp(method, "post");
+            if (forms->form(forms->ctx, formCount + 1, action, curPost)) curForm = ++formCount;
+            else forms = nullptr;
+          }
+          blockBreak(2);
+        } else if (forms && curForm && !closing && tagIs(t, tl, "input")) {
+          char type[16] = "text", name[64], val[128], hint[64];
+          const char *v;
+          size_t vl;
+          name[0] = val[0] = hint[0] = 0;
+          if (findAttr(te, gt, "type", v, vl)) lowerCopy(v, vl, type, sizeof(type));
+          if (findAttr(te, gt, "name", v, vl)) attrText(v, vl, name, sizeof(name));
+          if (findAttr(te, gt, "value", v, vl)) attrText(v, vl, val, sizeof(val));
+          static const char *const kTextTypes[] = {"text", "search", "email", "url", "tel", "number", ""};
+          bool text = false;
+          for (const char *k : kTextTypes) text = text || !strcmp(type, k);
+          if (text) {
+            if ((findAttr(te, gt, "placeholder", v, vl) || findAttr(te, gt, "aria-label", v, vl) ||
+                 findAttr(te, gt, "title", v, vl)))
+              attrText(v, vl, hint, sizeof(hint));
+            int idx = addField(HtmlFieldKind::Text, name, val, hint);
+            if (idx && !curPost) markerLine(kFieldMarker, idx);
+          } else if (!strcmp(type, "hidden")) {
+            if (name[0]) addField(HtmlFieldKind::Hidden, name, val, "");
+          } else if (!strcmp(type, "checkbox") || !strcmp(type, "radio")) {
+            if (name[0] && hasAttr(te, gt, "checked")) addField(HtmlFieldKind::Hidden, name, val[0] ? val : "on", "");
+          } else if (!strcmp(type, "submit") || !strcmp(type, "image")) {
+            if (name[0]) addField(HtmlFieldKind::Submit, name, val, "");
+          }
+        } else if (rich && tagIs(t, tl, "table")) {
+          tableDepth += closing ? -1 : 1;
+          if (tableDepth < 0) tableDepth = 0;
+          rowOpen = false;
+          w.newline(2);
+        } else if (rich && tableDepth > 0 && tagIs(t, tl, "tr")) {
+          rowOpen = false;
           w.newline(1);
-          w.newlines = 0;
-          w.raw('\n');
-          w.newlines = 1;
+        } else if (rich && tableDepth > 0 && (tagIs(t, tl, "td") || tagIs(t, tl, "th"))) {
+          if (!closing) {
+            if (!rowOpen) {
+              w.newline(1);
+              w.raw(tagIs(t, tl, "th") ? kTableHeadMarker : kTableRowMarker);
+              rowOpen = true;
+            } else {
+              while (w.n > 0 && w.buf[w.n - 1] == ' ') --w.n;
+              w.raw(kCellMarker);
+            }
+            w.newlines = 0;
+            w.lastSpace = true;
+          }
         } else if (rich && tagIs(t, tl, "hr")) {
           markerLine(kRuleMarker, 0);
         } else if (tagIs(t, tl, "blockquote")) {
           quoteDepth += closing ? -1 : 1;
           if (quoteDepth < 0) quoteDepth = 0;
-          w.newline(2);
+          blockBreak(2);
         } else if (tagIs(t, tl, "figcaption") || tagIs(t, tl, "caption")) {
-          inCaption = !closing;
-          w.newline(1);
+          inCaption = !closing && !rowOpen;
+          blockBreak(1);
         } else if (tagIs(t, tl, "img")) {
           char src[300];
           if (rich && !closing && images && imageSrc(te, gt, src, sizeof(src))) {
@@ -302,9 +508,9 @@ size_t htmlToText(const char *html, size_t len, char *out, size_t cap, HtmlLinkS
           }
         } else if (tagIs(t, tl, "p") || tagIs(t, tl, "div") || tagIs(t, tl, "section") || tagIs(t, tl, "article") ||
                    tagIs(t, tl, "table") || tagIs(t, tl, "tr") || tagIs(t, tl, "hr")) {
-          w.newline(tagIs(t, tl, "tr") ? 1 : 2);
+          blockBreak(tagIs(t, tl, "tr") ? 1 : 2);
         } else if (tl == 2 && (t[0] == 'h' || t[0] == 'H') && t[1] >= '1' && t[1] <= '6') {
-          w.newline(2);
+          blockBreak(2);
           if (!closing) {
             pendingHeading = true;
             headingMarker = (t[1] <= '2') ? kHeadingMarker1 : kHeadingMarker2;
@@ -312,7 +518,9 @@ size_t htmlToText(const char *html, size_t len, char *out, size_t cap, HtmlLinkS
         } else if (tagIs(t, tl, "ul") || tagIs(t, tl, "ol")) {
           listDepth += closing ? -1 : 1;
           if (listDepth < 0) listDepth = 0;
-          w.newline(1);
+          blockBreak(1);
+        } else if (tagIs(t, tl, "li") && !closing && rowOpen) {
+          w.text(" ", 1);
         } else if (tagIs(t, tl, "li") && !closing) {
           w.newline(1);
           if (rich && quoteDepth > 0) w.raw(kQuoteMarker);

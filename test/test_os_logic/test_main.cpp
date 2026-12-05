@@ -549,6 +549,110 @@ void test_html_rich() {
   TEST_ASSERT_NOT_NULL(strstr(plain, "Quoted words"));
 }
 
+struct FormCollect {
+  int forms = 0;
+  char action[4][64];
+  bool post[4];
+  int fields = 0;
+  int form[16];
+  HtmlFieldKind kind[16];
+  char name[16][32];
+  char value[16][32];
+  char hint[16][32];
+};
+static bool addForm(void *ctx, int index, const char *action, bool post) {
+  auto *fc = static_cast<FormCollect *>(ctx);
+  if (index > 4) return false;
+  strncpy(fc->action[index - 1], action, 63);
+  fc->action[index - 1][63] = 0;
+  fc->post[index - 1] = post;
+  fc->forms = index;
+  return true;
+}
+static bool addField(void *ctx, int index, const HtmlField &f) {
+  auto *fc = static_cast<FormCollect *>(ctx);
+  if (index > 16) return false;
+  int i = index - 1;
+  fc->form[i] = f.form;
+  fc->kind[i] = f.kind;
+  strncpy(fc->name[i], f.name, 31);
+  fc->name[i][31] = 0;
+  strncpy(fc->value[i], f.value, 31);
+  fc->value[i][31] = 0;
+  strncpy(fc->hint[i], f.hint, 31);
+  fc->hint[i][31] = 0;
+  fc->fields = index;
+  return true;
+}
+
+void test_html_tables_and_forms() {
+  const char *html =
+      "<table><tr><th>City</th><th>Temp</th></tr>"
+      "<tr><td>Oslo</td><td><p>4 C</p></td></tr>"
+      "<tr><td><a href=\"/r\">Rome</a></td><td>18 C<br>sunny</td></tr></table>"
+      "<form action=\"/search?old=1#x\" method=\"get\"><input type=\"search\" name=\"q\" placeholder=\"Search "
+      "&amp; find\"><input type=\"hidden\" name=\"lang\" value=\"en\"><input type=\"checkbox\" name=\"safe\" checked>"
+      "<input type=\"checkbox\" name=\"off\"><select name=\"n\"><option value=\"10\">10</option><option "
+      "selected>20</option></select><button type=\"submit\" name=\"go\" value=\"1\">Search now</button>"
+      "<input type=\"password\" name=\"pw\"></form>"
+      "<form method=\"POST\" action=\"/login\"><input name=\"user\"><textarea name=\"msg\">hi</textarea></form>"
+      "<p>End</p>";
+  char out[1024];
+  ImgCollect ic;
+  memset(&ic, 0, sizeof(ic));
+  HtmlImageSink is = {addImg, &ic};
+  LinkCollect lc = {0, {0}};
+  HtmlLinkSink ls = {addLink, &lc};
+  FormCollect fc;
+  HtmlFormSink fs = {addForm, addField, &fc};
+  htmlToText(html, strlen(html), out, sizeof(out), &ls, &is, &fs);
+  TEST_ASSERT_NOT_NULL(strstr(out, "\x08" "City\x1F" "Temp\n"));
+  TEST_ASSERT_NOT_NULL(strstr(out, "\x07" "Oslo\x1F" "4 C\n"));
+  TEST_ASSERT_NOT_NULL(strstr(out, "\x07[1] Rome\x1F" "18 C sunny\n"));
+  // forms
+  TEST_ASSERT_EQUAL(2, fc.forms);
+  TEST_ASSERT_EQUAL_STRING("/search?old=1#x", fc.action[0]);
+  TEST_ASSERT_FALSE(fc.post[0]);
+  TEST_ASSERT_TRUE(fc.post[1]);
+  TEST_ASSERT_EQUAL(7, fc.fields);
+  TEST_ASSERT_EQUAL_STRING("q", fc.name[0]);
+  TEST_ASSERT_TRUE(fc.kind[0] == HtmlFieldKind::Text);
+  TEST_ASSERT_EQUAL_STRING("Search & find", fc.hint[0]);
+  TEST_ASSERT_EQUAL_STRING("lang", fc.name[1]);
+  TEST_ASSERT_TRUE(fc.kind[1] == HtmlFieldKind::Hidden);
+  TEST_ASSERT_EQUAL_STRING("safe", fc.name[2]);
+  TEST_ASSERT_EQUAL_STRING("on", fc.value[2]);
+  TEST_ASSERT_EQUAL_STRING("n", fc.name[3]);
+  TEST_ASSERT_EQUAL_STRING("20", fc.value[3]);
+  TEST_ASSERT_EQUAL_STRING("go", fc.name[4]);
+  TEST_ASSERT_TRUE(fc.kind[4] == HtmlFieldKind::Submit);
+  TEST_ASSERT_EQUAL(2, fc.form[5]); // POST form: reported ...
+  TEST_ASSERT_EQUAL_STRING("user", fc.name[5]);
+  TEST_ASSERT_EQUAL_STRING("msg", fc.name[6]);
+  TEST_ASSERT_NOT_NULL(strstr(out, "\n\x1E" "1\n"));
+  TEST_ASSERT_NULL(strstr(out, "\x1E" "6")); // ... but not shown
+  TEST_ASSERT_NULL(strstr(out, "\x1E" "7"));
+  TEST_ASSERT_NULL(strstr(out, "Search now"));
+  TEST_ASSERT_NULL(strstr(out, "hi\n"));
+  TEST_ASSERT_NOT_NULL(strstr(out, "End"));
+  // without the forms sink a form stays hidden, as before
+  htmlToText(html, strlen(html), out, sizeof(out), nullptr, &is);
+  TEST_ASSERT_NULL(strchr(out, '\x1E'));
+  // plain mode keeps the old table text
+  htmlToText(html, strlen(html), out, sizeof(out), nullptr);
+  TEST_ASSERT_NULL(strchr(out, '\x07'));
+  TEST_ASSERT_NOT_NULL(strstr(out, "Oslo"));
+
+  char url[128];
+  const char *names[] = {"q", "lang", "", "x"};
+  const char *vals[] = {"caf\xC3\xA9 & bar/1", "en", "skip", nullptr};
+  TEST_ASSERT_TRUE(formGetUrl("https://s.example/find?a=1#top", names, vals, 4, url, sizeof(url)));
+  TEST_ASSERT_EQUAL_STRING("https://s.example/find?q=caf%C3%A9+%26+bar%2F1&lang=en&x=", url);
+  TEST_ASSERT_TRUE(formGetUrl("https://s.example/", names, vals, 0, url, sizeof(url)));
+  TEST_ASSERT_EQUAL_STRING("https://s.example/", url);
+  TEST_ASSERT_FALSE(formGetUrl("https://s.example/find", names, vals, 4, url, 30));
+}
+
 // ---------------------------------------------------------------- text helpers, hashing, weather
 void test_text_and_hash() {
   char out[64];
@@ -618,6 +722,7 @@ static int runAll() {
   RUN_TEST(test_mulaw_roundtrip);
   RUN_TEST(test_html_to_text);
   RUN_TEST(test_html_rich);
+  RUN_TEST(test_html_tables_and_forms);
   RUN_TEST(test_text_and_hash);
   runVoipTests();
   runWeatherTests();
