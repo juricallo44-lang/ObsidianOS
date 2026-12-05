@@ -90,6 +90,68 @@ bool findAttr(const char *s, const char *end, const char *attr, const char *&val
   }
   return false;
 }
+
+// Attribute value with entities decoded and whitespace flattened.
+void attrText(const char *v, size_t vl, char *out, size_t cap) {
+  size_t k = 0;
+  for (size_t i = 0; i < vl && k + 1 < cap; ++i) {
+    if (v[i] == '&') {
+      size_t j = i + 1;
+      while (j < vl && j - i < 12 && v[j] != ';') ++j;
+      if (j < vl && v[j] == ';') {
+        char dec[5];
+        size_t dl = decodeEntity(v + i + 1, j - i - 1, dec);
+        if (dl && k + dl < cap) {
+          memcpy(out + k, dec, dl);
+          k += dl;
+          i = j;
+          continue;
+        }
+      }
+    }
+    char c = v[i];
+    out[k++] = (c == '\n' || c == '\r' || c == '\t') ? ' ' : c;
+  }
+  out[k] = 0;
+}
+
+// Picture URL: src, else the lazy-loading attributes, else the first srcset entry.
+bool imageSrc(const char *a, const char *end, char *out, size_t cap) {
+  const char *v;
+  size_t vl;
+  static const char *const kAttrs[] = {"src", "data-src", "data-lazy-src", "data-original"};
+  for (const char *n : kAttrs) {
+    if (findAttr(a, end, n, v, vl) && vl && strncasecmp(v, "data:", 5)) {
+      attrText(v, vl, out, cap);
+      return true;
+    }
+  }
+  static const char *const kSets[] = {"srcset", "data-srcset"};
+  for (const char *n : kSets) {
+    if (!findAttr(a, end, n, v, vl)) continue;
+    size_t i = 0;
+    while (i < vl && isspace((unsigned char)v[i])) ++i;
+    size_t j = i;
+    while (j < vl && !isspace((unsigned char)v[j]) && v[j] != ',') ++j;
+    if (j > i && strncasecmp(v + i, "data:", 5)) {
+      attrText(v + i, j - i, out, cap);
+      return true;
+    }
+  }
+  return false;
+}
+
+// Pixel size attribute; 0 when absent or not in pixels ("50%").
+int sizeAttr(const char *a, const char *end, const char *name) {
+  const char *v;
+  size_t vl;
+  if (!findAttr(a, end, name, v, vl) || vl == 0 || vl > 8) return 0;
+  int n = 0;
+  size_t i = 0;
+  while (i < vl && v[i] >= '0' && v[i] <= '9') n = n * 10 + (v[i++] - '0');
+  if (i < vl && v[i] != 'p') return 0; // "50%", "auto", "10em"
+  return n;
+}
 } // namespace
 
 size_t decodeEntity(const char *name, size_t nl, char *out) {
@@ -114,7 +176,7 @@ size_t decodeEntity(const char *name, size_t nl, char *out) {
   return 0;
 }
 
-size_t htmlToText(const char *html, size_t len, char *out, size_t cap, HtmlLinkSink *links) {
+size_t htmlToText(const char *html, size_t len, char *out, size_t cap, HtmlLinkSink *links, HtmlImageSink *images) {
   if (!cap) return 0;
   // first pass writes raw UTF-8 into out; sanitised in place at the end
   Writer w{out, cap};
@@ -128,6 +190,42 @@ size_t htmlToText(const char *html, size_t len, char *out, size_t cap, HtmlLinkS
   int listDepth = 0;
   bool pendingHeading = false;
   char headingMarker = 0;
+  const bool rich = images != nullptr;
+  int imageCount = 0;
+  int openLink = 0;   // [n] of the <a> being read
+  int pendingRef = 0; // its [n] is written before the anchor's first visible character
+  int quoteDepth = 0;
+  bool inCaption = false;
+  // Called before each visible character: line-start markers, then a pending [n].
+  auto startText = [&]() {
+    if (pendingHeading) {
+      w.raw(headingMarker);
+      pendingHeading = false;
+    } else if (rich && w.newlines > 0 && (inCaption || quoteDepth > 0)) {
+      w.raw(inCaption ? kCaptionMarker : kQuoteMarker);
+    }
+    if (pendingRef) {
+      char ref[16];
+      int rl = snprintf(ref, sizeof(ref), "[%d] ", pendingRef);
+      for (int i = 0; i < rl; ++i) w.raw(ref[i]);
+      pendingRef = 0;
+      w.lastSpace = true;
+      w.newlines = 0;
+    }
+  };
+  // A marker line of its own: marker byte, optional number.
+  auto markerLine = [&](char marker, int number) {
+    w.newline(2);
+    w.raw(marker);
+    if (number > 0) {
+      char num[12];
+      int nl = snprintf(num, sizeof(num), "%d", number);
+      for (int i = 0; i < nl; ++i) w.raw(num[i]);
+    }
+    w.newlines = 0;
+    w.lastSpace = false;
+    w.newline(2);
+  };
   while (p < end && *p) {
     if (*p == '<') {
       if (p + 3 < end && !strncmp(p, "<!--", 4)) {
@@ -176,8 +274,34 @@ size_t htmlToText(const char *html, size_t len, char *out, size_t cap, HtmlLinkS
           w.newlines = 0;
           w.raw('\n');
           w.newlines = 1;
+        } else if (rich && tagIs(t, tl, "hr")) {
+          markerLine(kRuleMarker, 0);
+        } else if (tagIs(t, tl, "blockquote")) {
+          quoteDepth += closing ? -1 : 1;
+          if (quoteDepth < 0) quoteDepth = 0;
+          w.newline(2);
+        } else if (tagIs(t, tl, "figcaption") || tagIs(t, tl, "caption")) {
+          inCaption = !closing;
+          w.newline(1);
+        } else if (tagIs(t, tl, "img")) {
+          char src[300];
+          if (rich && !closing && images && imageSrc(te, gt, src, sizeof(src))) {
+            int iw = sizeAttr(te, gt, "width"), ih = sizeAttr(te, gt, "height");
+            // spacers, tracking pixels and inline emoji are left out
+            if (!((iw && iw < 16) || (ih && ih < 16))) {
+              char alt[120];
+              const char *av;
+              size_t al;
+              alt[0] = 0;
+              if (findAttr(te, gt, "alt", av, al)) attrText(av, al, alt, sizeof(alt));
+              HtmlImage im{src, alt, openLink, iw, ih};
+              ++imageCount;
+              if (images->add(images->ctx, imageCount, im)) markerLine(kImageMarker, imageCount);
+              else images = nullptr;
+            }
+          }
         } else if (tagIs(t, tl, "p") || tagIs(t, tl, "div") || tagIs(t, tl, "section") || tagIs(t, tl, "article") ||
-                   tagIs(t, tl, "blockquote") || tagIs(t, tl, "table") || tagIs(t, tl, "tr") || tagIs(t, tl, "hr")) {
+                   tagIs(t, tl, "table") || tagIs(t, tl, "tr") || tagIs(t, tl, "hr")) {
           w.newline(tagIs(t, tl, "tr") ? 1 : 2);
         } else if (tl == 2 && (t[0] == 'h' || t[0] == 'H') && t[1] >= '1' && t[1] <= '6') {
           w.newline(2);
@@ -191,17 +315,22 @@ size_t htmlToText(const char *html, size_t len, char *out, size_t cap, HtmlLinkS
           w.newline(1);
         } else if (tagIs(t, tl, "li") && !closing) {
           w.newline(1);
+          if (rich && quoteDepth > 0) w.raw(kQuoteMarker);
           for (int i = 1; i < listDepth; ++i) w.text("  ", 2), w.lastSpace = false;
           const char bullet[] = "\xE2\x80\xA2 ";
           for (size_t i = 0; i < sizeof(bullet) - 1; ++i) w.raw(bullet[i]);
           w.lastSpace = true;
+          w.newlines = 0;
         } else if (tagIs(t, tl, "td") || tagIs(t, tl, "th")) {
           if (!closing) w.text(" ", 1);
         } else if (tagIs(t, tl, "pre")) {
           inPre = !closing;
           w.newline(2);
         } else if (tagIs(t, tl, "a")) {
-          if (!closing) {
+          if (closing) {
+            openLink = 0;
+            pendingRef = 0; // an anchor with no text (only a picture, or empty) gets no [n]
+          } else {
             const char *href;
             size_t hl;
             if (findAttr(te, gt, "href", href, hl) && hl > 0 && href[0] != '#' && strncasecmp(href, "javascript:", 11)) {
@@ -220,14 +349,8 @@ size_t htmlToText(const char *html, size_t len, char *out, size_t cap, HtmlLinkS
                 tmp[k] = 0;
                 if (!links->add(links->ctx, linkCount, tmp)) links = nullptr;
               }
-              w.lastSpace = false;
-              char ref[12];
-              int rl = snprintf(ref, sizeof(ref), "[%d]", linkCount);
-              // reference goes before the anchor text
-              for (int i = 0; i < rl; ++i) w.raw(ref[i]);
-              w.raw(' ');
-              w.lastSpace = true;
-              w.newlines = 0;
+              // the reference goes before the anchor text (written by startText)
+              openLink = pendingRef = linkCount;
             }
           }
         }
@@ -243,10 +366,7 @@ size_t htmlToText(const char *html, size_t len, char *out, size_t cap, HtmlLinkS
     const char *runEnd = p;
     while (runEnd < end && *runEnd && *runEnd != '<') ++runEnd;
     while (p < runEnd) {
-      if (pendingHeading && !isspace((unsigned char)*p)) {
-        w.raw(headingMarker);
-        pendingHeading = false;
-      }
+      if (!isspace((unsigned char)*p)) startText();
       if (*p == '&') {
         const char *semi = p + 1;
         while (semi < runEnd && semi - p < 12 && *semi != ';' && !isspace((unsigned char)*semi)) ++semi;
@@ -279,24 +399,18 @@ size_t htmlToText(const char *html, size_t len, char *out, size_t cap, HtmlLinkS
   char *tmp = static_cast<char *>(malloc(w.n + 1));
   if (!tmp) return w.n;
   memcpy(tmp, out, w.n + 1);
-  // keep heading markers through sanitize: they are < 0x20 control chars, so
-  // protect them by mapping them to temporary marker bytes
-  for (size_t i = 0; i < w.n; ++i) {
-    if (tmp[i] == kHeadingMarker1) tmp[i] = '\x7F';
-  }
+  // sanitize drops control characters, so the marker bytes are copied around it
   size_t n = 0;
-  // sanitize drops 0x7F and control chars, so do it segment-wise
-  const char *s = tmp;
+  char *s = tmp;
   while (*s && n + 1 < cap) {
-    const char *seg = s;
-    while (*s && *s != '\x7F' && *s != kHeadingMarker2) ++s;
-    size_t segLen = (size_t)(s - seg);
-    char save = tmp[seg - tmp + segLen];
-    tmp[seg - tmp + segLen] = 0;
+    char *seg = s;
+    while (*s && !isHtmlMarker(*s)) ++s;
+    char save = *s;
+    *s = 0;
     n += sanitizeText(seg, out + n, cap - n);
-    tmp[seg - tmp + segLen] = save;
+    *s = save;
     if (*s) {
-      if (n + 1 < cap) out[n++] = (*s == '\x7F') ? kHeadingMarker1 : kHeadingMarker2;
+      if (n + 1 < cap) out[n++] = *s;
       out[n] = 0;
       ++s;
     }

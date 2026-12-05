@@ -489,6 +489,66 @@ void test_html_to_text() {
   TEST_ASSERT_EQUAL_CHAR('&', e[0]);
 }
 
+struct ImgCollect {
+  int count;
+  char src[4][48];
+  char alt[4][32];
+  int link[4];
+  int width[4];
+};
+
+static bool addImg(void *ctx, int index, const HtmlImage &im) {
+  ImgCollect *ic = static_cast<ImgCollect *>(ctx);
+  if (index < 1 || index > 4) return false;
+  strncpy(ic->src[index - 1], im.src, sizeof(ic->src[0]) - 1);
+  strncpy(ic->alt[index - 1], im.alt, sizeof(ic->alt[0]) - 1);
+  ic->link[index - 1] = im.link;
+  ic->width[index - 1] = im.width;
+  ++ic->count;
+  return true;
+}
+
+void test_html_rich() {
+  const char *html = "<p>Intro <a href=\"/a\"><img src=\"/i/a.jpg?x=1&amp;y=2\" alt=\"Cat &amp; dog\" width=\"640\" "
+                     "height=\"480\"></a></p>"
+                     "<img src=\"data:image/gif;base64,R0\" data-src=\"/lazy.png\" width=\"50%\">"
+                     "<img src=\"/pixel.gif\" width=\"1\" height=\"1\">"
+                     "<blockquote><p>Quoted words</p></blockquote><hr>"
+                     "<figure><img srcset=\"/s1.jpg 1x, /s2.jpg 2x\"><figcaption>A caption</figcaption></figure>"
+                     "<h2><a href=\"/t\">Linked title</a></h2><p><a href=\"/e\"></a>After</p>";
+  char out[512];
+  LinkCollect lc = {0, {0}};
+  HtmlLinkSink ls = {addLink, &lc};
+  ImgCollect ic;
+  memset(&ic, 0, sizeof(ic));
+  HtmlImageSink is = {addImg, &ic};
+  htmlToText(html, strlen(html), out, sizeof(out), &ls, &is);
+  TEST_ASSERT_EQUAL(3, ic.count);
+  TEST_ASSERT_EQUAL_STRING("/i/a.jpg?x=1&y=2", ic.src[0]);
+  TEST_ASSERT_EQUAL_STRING("Cat & dog", ic.alt[0]);
+  TEST_ASSERT_EQUAL(1, ic.link[0]);
+  TEST_ASSERT_EQUAL(640, ic.width[0]);
+  TEST_ASSERT_EQUAL_STRING("/lazy.png", ic.src[1]);
+  TEST_ASSERT_EQUAL(0, ic.link[1]);
+  TEST_ASSERT_EQUAL(0, ic.width[1]);
+  TEST_ASSERT_EQUAL_STRING("/s1.jpg", ic.src[2]);
+  TEST_ASSERT_EQUAL(3, lc.count);
+  TEST_ASSERT_NULL(strstr(out, "[1]")); // the picture carries the link
+  TEST_ASSERT_NULL(strstr(out, "[3]")); // empty anchor
+  TEST_ASSERT_NOT_NULL(strstr(out, "Intro\n\n\x03" "1\n"));
+  TEST_ASSERT_NOT_NULL(strstr(out, "\n\x03" "2\n"));
+  TEST_ASSERT_NOT_NULL(strstr(out, "\x04Quoted words"));
+  TEST_ASSERT_NOT_NULL(strstr(out, "\n\x05\n"));
+  TEST_ASSERT_NOT_NULL(strstr(out, "\x06" "A caption"));
+  TEST_ASSERT_NOT_NULL(strstr(out, "\x01[2] Linked title"));
+  TEST_ASSERT_NOT_NULL(strstr(out, "After"));
+  // without an image sink no rich markers reach plain text
+  char plain[512];
+  htmlToText(html, strlen(html), plain, sizeof(plain), nullptr);
+  for (const char *c = plain; *c; ++c) TEST_ASSERT_FALSE(*c >= kImageMarker && *c <= kCaptionMarker);
+  TEST_ASSERT_NOT_NULL(strstr(plain, "Quoted words"));
+}
+
 // ---------------------------------------------------------------- text helpers, hashing, weather
 void test_text_and_hash() {
   char out[64];
@@ -556,6 +616,7 @@ static int runAll() {
   RUN_TEST(test_habit_streaks);
   RUN_TEST(test_mulaw_roundtrip);
   RUN_TEST(test_html_to_text);
+  RUN_TEST(test_html_rich);
   RUN_TEST(test_text_and_hash);
   runVoipTests();
   runWeatherTests();
