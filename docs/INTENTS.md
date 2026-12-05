@@ -13,8 +13,9 @@
 | Mail | `compose_file` | path of a text file (subject = first line) | - | Notes |
 | Phone | `dial` | phone number | - | Contacts |
 | Phone | `call` | peer MAC, 12 hex digits (intercom) | - | Contacts |
+| Phone | `sip_call` | SIP address (`alice`, `alice@sip.linphone.org`, `sip:...`) to call; empty = show the active internet call | - | Contacts, Shell (incoming-call overlay) |
 | Camera | `mecard` | `MECARD:...;;` string to render as QR | - | Contacts |
-| Contacts | `add` | phone number to prefill | - | Phone |
+| Contacts | `add` | phone number to prefill, or a SIP address (contains `@` or starts with `sip:`) | - | Phone |
 | Bookmarks | `add` | `title\nurl` | - | Browser |
 | Browser | `open_url` | URL | - | Bookmarks, News |
 | Reminders | `create` | title | time (time_t) | Calendar (event sheet, bell button) |

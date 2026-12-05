@@ -14,7 +14,7 @@ Arduino_GFX with an in-tree ST77922 driver, ArduinoJson 7.
   dock, status bar, home bar gestures (tap = Home, edge swipe = Back, swipe up
   = Recents), Control Center (pull down from the status bar), toasts, an
   on-screen keyboard and three themes: Obsidian, Ember and Light.
-- **44 apps**: Phone (T9, call log, ESP-NOW intercom), Messages, Weather,
+- **44 apps**: Phone (T9, call log, ESP-NOW intercom, SIP internet calls), Messages, Weather,
   News, Clock, Calculator, Notes, Files, Calendar, Contacts, Mail, Browser,
   Maps, Tasks, Reminders, Journal, Shopping, Habits, Health & Water, Breathe,
   Wallet, Books, Compass, Bookmarks, Convert, Tip Split, Percent, Password,

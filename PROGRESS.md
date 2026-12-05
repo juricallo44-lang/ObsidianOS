@@ -38,3 +38,9 @@
 - 38,840 lines of C/C++ in 207 files.
 - Build machine note: two PlatformIO Core installs exist (6.2.0 on PATH, 6.2.0.post1 in `~/.platformio/penv`). The build checksum includes the core version, so alternating between them makes PlatformIO wipe `.pio/build`; use one of them consistently.
 - Not done here: flashing and running on the board (no board attached), so the stress run and the first-boot checklist in README.md are still to do on hardware.
+
+## Internet calls (SIP)
+- Commits: os_logic (SIP, digest, SDP, RTP/RTCP/STUN, jitter buffer, PLC, resamplers + tests), SipService, AudioService SIP mode with esp-sr AEC, Phone/Contacts/Shell UI, docs.
+- Verified by build and tests: `pio run -e es3c35p` rc 0 with 0 own warnings (flash 37.2 %); `pio run -e stress` rc 0; `pio test -e native` 44/44 pass; `pio run -t buildfs` rc 0.
+- Verified on the board: Phone's five tabs, the Internet tab (status line, set-up text), the account sheet and its validation.
+- Still needs a real call against a Linphone account: registration on sip.linphone.org, audio quality, echo cancellation, NAT traversal on the user's network, and the incoming-call path.
