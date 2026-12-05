@@ -7,6 +7,7 @@
 
 #include "os_logic/eq.h"
 #include "os_logic/mp3meta.h"
+#include "os_logic/playqueue.h"
 
 using namespace oslogic;
 
@@ -251,6 +252,120 @@ static void test_id3v1_only() {
   TEST_ASSERT_FALSE(probeMp3(memRead, &empty, 500, 0, mi));
 }
 
+static uint32_t s_rngState = 1;
+static uint32_t testRand(uint32_t n) {
+  s_rngState = s_rngState * 1103515245u + 12345u;
+  return (s_rngState >> 8) % n;
+}
+
+static void expectQueue(const PlayQueue &q, std::vector<int> ids, int pos) {
+  TEST_ASSERT_EQUAL_INT((int)ids.size(), q.count());
+  for (size_t i = 0; i < ids.size(); ++i) TEST_ASSERT_EQUAL_INT(ids[i], q.at((int)i));
+  TEST_ASSERT_EQUAL_INT(pos, q.pos());
+}
+
+void test_queue_basic_and_repeat() {
+  PlayQueue q;
+  TEST_ASSERT_EQUAL_INT(-1, q.current());
+  TEST_ASSERT_EQUAL_INT(-1, q.step(1, Repeat::Off, true));
+  const uint16_t ids[] = {10, 11, 12, 13};
+  q.set(ids, 4, 2);
+  expectQueue(q, {10, 11, 12, 13}, 2);
+  TEST_ASSERT_EQUAL_INT(12, q.current());
+  TEST_ASSERT_EQUAL_INT(3, q.step(1, Repeat::Off, true));
+  TEST_ASSERT_EQUAL_INT(-1, q.step(1, Repeat::Off, true)); // end of the list
+  TEST_ASSERT_EQUAL_INT(3, q.pos());
+  TEST_ASSERT_EQUAL_INT(0, q.step(1, Repeat::Off, false));  // manual skip wraps
+  TEST_ASSERT_EQUAL_INT(0, q.step(1, Repeat::One, true));   // repeat one stays
+  TEST_ASSERT_EQUAL_INT(1, q.step(1, Repeat::One, false));  // ... but a skip moves on
+  q.setPos(3);
+  TEST_ASSERT_EQUAL_INT(0, q.step(1, Repeat::All, true));
+  TEST_ASSERT_EQUAL_INT(3, q.step(-1, Repeat::All, false));
+  q.setPos(0);
+  TEST_ASSERT_EQUAL_INT(0, q.step(-1, Repeat::Off, false)); // previous at the start stays first
+  q.set(ids, 4, 99);
+  TEST_ASSERT_EQUAL_INT(0, q.pos());
+}
+
+void test_queue_edit() {
+  PlayQueue q;
+  const uint16_t ids[] = {1, 2, 3, 4, 5};
+  q.set(ids, 5, 1);
+  TEST_ASSERT_TRUE(q.insertNext(9));
+  expectQueue(q, {1, 2, 9, 3, 4, 5}, 1);
+  TEST_ASSERT_TRUE(q.append(7));
+  expectQueue(q, {1, 2, 9, 3, 4, 5, 7}, 1);
+  bool changed = true;
+  TEST_ASSERT_TRUE(q.remove(0, &changed)); // before the current one
+  TEST_ASSERT_FALSE(changed);
+  expectQueue(q, {2, 9, 3, 4, 5, 7}, 0);
+  TEST_ASSERT_TRUE(q.remove(0, &changed)); // the current one: the next becomes current
+  TEST_ASSERT_TRUE(changed);
+  expectQueue(q, {9, 3, 4, 5, 7}, 0);
+  TEST_ASSERT_TRUE(q.move(0, 3)); // current moves along
+  expectQueue(q, {3, 4, 5, 9, 7}, 3);
+  TEST_ASSERT_TRUE(q.move(4, 0)); // from after to before the current one
+  expectQueue(q, {7, 3, 4, 5, 9}, 4);
+  TEST_ASSERT_TRUE(q.move(0, 4)); // from before to after
+  expectQueue(q, {3, 4, 5, 9, 7}, 3);
+  TEST_ASSERT_FALSE(q.move(0, 5));
+  TEST_ASSERT_TRUE(q.remove(4, &changed));
+  TEST_ASSERT_TRUE(q.remove(3, &changed)); // current and last: previous becomes current
+  TEST_ASSERT_TRUE(changed);
+  expectQueue(q, {3, 4, 5}, 2);
+  q.setPos(0);
+  q.clearUpcoming();
+  expectQueue(q, {3}, 0);
+  TEST_ASSERT_TRUE(q.remove(0, &changed));
+  TEST_ASSERT_FALSE(changed);
+  TEST_ASSERT_EQUAL_INT(-1, q.current());
+  TEST_ASSERT_TRUE(q.insertNext(8));
+  expectQueue(q, {8}, 0);
+  PlayQueue full;
+  for (int i = 0; i < PlayQueue::kCap; ++i) TEST_ASSERT_TRUE(full.append((uint16_t)i));
+  TEST_ASSERT_FALSE(full.append(1));
+  TEST_ASSERT_FALSE(full.insertNext(1));
+}
+
+void test_queue_shuffle_and_remap() {
+  uint16_t ids[40];
+  for (int i = 0; i < 40; ++i) ids[i] = (uint16_t)(100 + i);
+  PlayQueue q;
+  s_rngState = 7;
+  q.set(ids, 40, 17, testRand);
+  TEST_ASSERT_EQUAL_INT(0, q.pos());
+  TEST_ASSERT_EQUAL_INT(117, q.current());
+  bool seen[40] = {};
+  int moved = 0;
+  for (int i = 0; i < 40; ++i) {
+    int v = q.at(i) - 100;
+    TEST_ASSERT_TRUE(v >= 0 && v < 40);
+    TEST_ASSERT_FALSE(seen[v]);
+    seen[v] = true;
+    if (i > 0 && v != i) ++moved;
+  }
+  TEST_ASSERT_TRUE(moved > 20); // actually shuffled
+  q.setPos(10);
+  uint16_t before[11];
+  for (int i = 0; i <= 10; ++i) before[i] = q.at(i);
+  q.shuffleUpcoming(testRand);
+  for (int i = 0; i <= 10; ++i) TEST_ASSERT_EQUAL_INT(before[i], q.at(i)); // played part untouched
+
+  // rescan: tracks 0..3 become 3..0, track 2 disappears
+  const uint16_t small[] = {0, 1, 2, 3};
+  q.set(small, 4, 2);
+  int32_t map[4] = {3, 2, -1, 0};
+  TEST_ASSERT_FALSE(q.remap(map, 4)); // the current track (2) is gone
+  expectQueue(q, {3, 2, 0}, 2);
+  q.set(small, 4, 1);
+  TEST_ASSERT_TRUE(q.remap(map, 4));
+  expectQueue(q, {3, 2, 0}, 1);
+  int32_t none[4] = {-1, -1, -1, -1};
+  q.remap(none, 4);
+  TEST_ASSERT_EQUAL_INT(0, q.count());
+  TEST_ASSERT_EQUAL_INT(-1, q.pos());
+}
+
 void runMediaTests() {
   RUN_TEST(test_eq_peaking_and_shelves);
   RUN_TEST(test_eq_presets_and_config);
@@ -258,4 +373,7 @@ void runMediaTests() {
   RUN_TEST(test_mp3_header);
   RUN_TEST(test_id3_and_xing);
   RUN_TEST(test_id3v1_only);
+  RUN_TEST(test_queue_basic_and_repeat);
+  RUN_TEST(test_queue_edit);
+  RUN_TEST(test_queue_shuffle_and_remap);
 }

@@ -17,4 +17,5 @@
 #include "os_logic/units.h"
 #include "os_logic/eq.h"
 #include "os_logic/mp3meta.h"
+#include "os_logic/playqueue.h"
 #include "os_logic/weather.h"
