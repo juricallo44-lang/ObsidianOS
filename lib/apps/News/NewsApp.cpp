@@ -694,7 +694,7 @@ private:
 
   void renderComments() {
     if (!commentsBox_) return;
-    // drop the "Loading comments..." placeholder (last child)
+    // drop the temporary "Loading comments..." row (last child)
     uint32_t n = lv_obj_get_child_cnt(commentsBox_);
     if (n > 1) lv_obj_del(lv_obj_get_child(commentsBox_, (int32_t)n - 1));
     int shown = 0;

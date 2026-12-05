@@ -280,7 +280,7 @@ size_t htmlToText(const char *html, size_t len, char *out, size_t cap, HtmlLinkS
   if (!tmp) return w.n;
   memcpy(tmp, out, w.n + 1);
   // keep heading markers through sanitize: they are < 0x20 control chars, so
-  // protect them by mapping to placeholders temporarily
+  // protect them by mapping them to temporary marker bytes
   for (size_t i = 0; i < w.n; ++i) {
     if (tmp[i] == kHeadingMarker1) tmp[i] = '\x7F';
   }

@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "ControlCenter.h"
+#include "Power.h"
 #include "Settings.h"
 #include "SystemState.h"
 #include "Theme.h"
@@ -19,6 +20,8 @@ lv_obj_t *s_sd = nullptr;
 lv_obj_t *s_wifi[4] = {nullptr};
 lv_obj_t *s_wifiBox = nullptr;
 lv_obj_t *s_media = nullptr; // note glyph while music plays, REC while recording
+lv_obj_t *s_timer = nullptr; // countdown while the Clock timer runs
+uint32_t s_lastTimer = 0xFFFFFFFFu;
 lv_obj_t *s_batt = nullptr;
 lv_obj_t *s_pct = nullptr;
 char s_lastTime[12] = "";
@@ -57,7 +60,7 @@ void update(bool force) {
     strlcpy(s_lastTime, t, sizeof(s_lastTime));
     lv_label_set_text(s_time, t);
   }
-  int flags = (d.alarmEnabled ? 1 : 0) | ((d.netBusy || !d.timeSynced) && d.wifiConnected ? 2 : 0) |
+  int flags = (d.alarmEnabled ? 1 : 0) | (((d.netBusy || !d.timeSynced) && d.wifiConnected) || d.wifiConnecting ? 2 : 0) |
               (d.sdMounted ? 4 : 0) | (d.dnd ? 8 : 0) | (d.musicPlaying ? 16 : 0) | (d.recording ? 32 : 0);
   if (force || flags != s_lastFlags) {
     s_lastFlags = flags;
@@ -78,6 +81,17 @@ void update(bool force) {
     if ((flags & 8) && !(flags & 1)) {
       lv_label_set_text(s_alarm, LV_SYMBOL_MUTE);
       lv_obj_clear_flag(s_alarm, LV_OBJ_FLAG_HIDDEN);
+    }
+  }
+  uint32_t rem = d.timerRunning ? CountdownTimer::remainingSeconds() : 0xFFFFFFFEu;
+  if (force || rem != s_lastTimer) {
+    s_lastTimer = rem;
+    if (d.timerRunning) {
+      lv_label_set_text_fmt(s_timer, "%lu:%02lu", (unsigned long)(rem / 60), (unsigned long)(rem % 60));
+      lv_obj_set_style_text_color(s_timer, CountdownTimer::paused() ? Theme::pal().muted : Theme::pal().accent, 0);
+      lv_obj_clear_flag(s_timer, LV_OBJ_FLAG_HIDDEN);
+    } else {
+      lv_obj_add_flag(s_timer, LV_OBJ_FLAG_HIDDEN);
     }
   }
   int badge = d.unreadMsgs + d.unreadMail + d.firedReminders + d.missedCalls;
@@ -178,6 +192,9 @@ void begin() {
   lv_obj_set_style_text_font(s_media, Theme::font12(), 0);
   lv_label_set_text(s_media, LV_SYMBOL_AUDIO);
   lv_obj_add_flag(s_media, LV_OBJ_FLAG_HIDDEN);
+  s_timer = lv_label_create(right);
+  lv_obj_set_style_text_font(s_timer, Theme::font12(), 0);
+  lv_obj_add_flag(s_timer, LV_OBJ_FLAG_HIDDEN);
   s_sd = lv_label_create(right);
   lv_obj_set_style_text_font(s_sd, Theme::font12(), 0);
   lv_obj_add_style(s_sd, Theme::muted(), 0);

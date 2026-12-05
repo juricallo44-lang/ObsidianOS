@@ -42,6 +42,7 @@ struct Slot {
   uint32_t used;
   lv_img_dsc_t *snap;
   bool fullscreen;
+  bool stale; // built with an older theme: recreated on the next open
 };
 
 constexpr int kMaxAlive = 4; // the running app + 3 paused
@@ -172,6 +173,10 @@ void open(AppId id, const Intent &in, bool push) {
   }
   leaveCurrent(push);
   int i = findSlot(id);
+  if (i >= 0 && s_slots[i].stale) { // paused under an older theme
+    destroySlot(i);
+    i = -1;
+  }
   if (i >= 0) {
     Slot &s = s_slots[i];
     s_cur = i;
@@ -313,6 +318,22 @@ void setFullscreen(bool on) {
 }
 
 bool fullscreen() { return s_cur >= 0 && s_slots[s_cur].fullscreen; }
+
+void themeChanged() {
+  for (int i = 0; i < s_slotCount; ++i)
+    if (i != s_cur) s_slots[i].stale = true;
+  if (s_cur < 0 || s_slots[s_cur].app->onThemeChanged()) return;
+  // recreate the visible app outside the event that switched the theme
+  lv_async_call(
+      [](void *) {
+        if (s_cur < 0) return;
+        AppId id = s_slots[s_cur].id;
+        pauseSlot(s_cur, false); // apps autosave in onPause
+        destroySlot(s_cur);
+        open(id, Intent(), false);
+      },
+      nullptr);
+}
 
 void trackRequest(uint32_t requestId, AppBase *app) {
   s_reqs[s_reqHead] = Req{requestId, app};

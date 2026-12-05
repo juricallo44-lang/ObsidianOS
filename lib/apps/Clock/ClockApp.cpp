@@ -106,6 +106,7 @@ public:
   void onDestroy() override {
     onPause();
     lv_async_call_cancel(asyncAlarms, this);
+    lv_async_call_cancel(asyncWorld, this);
     if (tick_) lv_timer_del(tick_);
     tick_ = nullptr;
   }

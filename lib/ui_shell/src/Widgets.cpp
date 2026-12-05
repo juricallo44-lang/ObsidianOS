@@ -215,8 +215,21 @@ void taReady(lv_event_t *e) {
   if (x && x->doneCb) x->doneCb(x->doneUd);
 }
 
+// The hint is our own muted label inside the field, shown while it is empty.
+void syncHint(lv_obj_t *ta) {
+  Ext *x = extOf(ta);
+  if (!x || !x->a) return;
+  const char *t = lv_textarea_get_text(ta);
+  if (t && *t)
+    lv_obj_add_flag(x->a, LV_OBJ_FLAG_HIDDEN);
+  else
+    lv_obj_clear_flag(x->a, LV_OBJ_FLAG_HIDDEN);
+}
+
 void taChanged(lv_event_t *e) {
-  Ext *x = extOf(lv_event_get_target(e));
+  lv_obj_t *ta = lv_event_get_target(e);
+  syncHint(ta);
+  Ext *x = extOf(ta);
   if (x && x->changeCb) x->changeCb(x->changeUd);
 }
 
@@ -679,7 +692,7 @@ lv_obj_t *dropdown(lv_obj_t *parent, const char *options, int selected, IndexCb 
   return dd;
 }
 
-lv_obj_t *input(lv_obj_t *parent, const char *placeholder, InputKind kind, size_t maxLen) {
+lv_obj_t *input(lv_obj_t *parent, const char *hint, InputKind kind, size_t maxLen) {
   lv_obj_t *ta = lv_textarea_create(parent);
   lv_obj_remove_style_all(ta);
   lv_obj_add_style(ta, Theme::input(), 0);
@@ -687,10 +700,8 @@ lv_obj_t *input(lv_obj_t *parent, const char *placeholder, InputKind kind, size_
   lv_obj_set_style_bg_color(ta, Theme::pal().accent, LV_PART_CURSOR);
   lv_obj_set_style_bg_opa(ta, LV_OPA_COVER, LV_PART_CURSOR | LV_STATE_FOCUSED);
   lv_obj_set_style_width(ta, 2, LV_PART_CURSOR);
-  lv_obj_add_style(ta, Theme::muted(), LV_PART_TEXTAREA_PLACEHOLDER);
   lv_obj_add_style(ta, Theme::indicator(), LV_PART_SELECTED);
   lv_obj_set_width(ta, lv_pct(100));
-  lv_textarea_set_placeholder_text(ta, placeholder ? placeholder : "");
   if (maxLen) lv_textarea_set_max_length(ta, (uint32_t)maxLen);
   switch (kind) {
   case InputKind::Multiline:
@@ -716,8 +727,24 @@ lv_obj_t *input(lv_obj_t *parent, const char *placeholder, InputKind kind, size_
   lv_obj_add_event_cb(ta, taFocused, LV_EVENT_CLICKED, nullptr);
   lv_obj_add_event_cb(ta, taReady, LV_EVENT_READY, nullptr);
   lv_obj_add_event_cb(ta, taChanged, LV_EVENT_VALUE_CHANGED, nullptr);
-  ext(ta);
+  Ext *x = ext(ta);
+  if (x) {
+    x->a = lv_label_create(ta);
+    lv_obj_add_style(x->a, Theme::muted(), 0);
+    lv_obj_clear_flag(x->a, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(x->a, LV_OBJ_FLAG_IGNORE_LAYOUT);
+    lv_label_set_text(x->a, hint ? hint : "");
+    if (kind == InputKind::Multiline) lv_obj_align(x->a, LV_ALIGN_TOP_LEFT, 0, 0);
+    else lv_obj_align(x->a, LV_ALIGN_LEFT_MID, 0, 0);
+  }
   return ta;
+}
+
+void setHint(lv_obj_t *ta, const char *hint) {
+  Ext *x = extOf(ta);
+  if (!x || !x->a) return;
+  lv_label_set_text(x->a, hint ? hint : "");
+  syncHint(ta);
 }
 
 void onInputDone(lv_obj_t *ta, Cb cb, void *ud) {

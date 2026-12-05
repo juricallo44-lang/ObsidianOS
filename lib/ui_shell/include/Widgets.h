@@ -77,7 +77,8 @@ lv_obj_t *dropdown(lv_obj_t *parent, const char *options, int selected, IndexCb 
 
 // text input wired to the global keyboard
 enum class InputKind : uint8_t { Text, Number, Decimal, Password, Multiline };
-lv_obj_t *input(lv_obj_t *parent, const char *placeholder, InputKind kind = InputKind::Text, size_t maxLen = 0);
+lv_obj_t *input(lv_obj_t *parent, const char *hint, InputKind kind = InputKind::Text, size_t maxLen = 0);
+void setHint(lv_obj_t *ta, const char *hint); // muted text shown while the field is empty
 void onInputDone(lv_obj_t *ta, Cb cb, void *ud);          // Enter on the keyboard (single-line)
 void onInputChanged(lv_obj_t *ta, Cb cb, void *ud);
 

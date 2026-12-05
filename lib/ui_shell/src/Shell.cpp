@@ -25,6 +25,7 @@
 #include "Settings.h"
 #include "Stores.h"
 #include "StatusBar.h"
+#include "StressTest.h"
 #include "SystemState.h"
 #include "Theme.h"
 #include "TimeService.h"
@@ -316,6 +317,13 @@ void buildShell(const Shell::Config &cfg) {
   LockScreen::begin(onUnlocked);
   Toast::begin();
   Overlays::setOnCallAccepted(onCallAccepted);
+#ifdef STRESS_TEST
+  // debug build: no onboarding or lock screen, straight into the leak check
+  s_locked = false;
+  Daemon::setLocked(false);
+  StressTest::start();
+  return;
+#endif
   if (!Settings::get().onboarded) {
     Launcher::setVisible(false);
     HomeBar::setVisible(false, false);
@@ -382,6 +390,8 @@ void applyTheme(uint8_t idx) {
   Settings::update([idx](SysSettings &s) { s.theme = idx; });
   StatusBar::refresh();
   Launcher::refresh();
+  ControlCenter::refresh();
+  AppManager::themeChanged();
 }
 
 void lockNow() {

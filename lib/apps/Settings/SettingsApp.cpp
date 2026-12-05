@@ -111,6 +111,11 @@ public:
     rebootTimer_ = nullptr;
   }
 
+  bool onThemeChanged() override {
+    go(page_); // rebuilt with the new palette, same page
+    return true;
+  }
+
   bool onBack() override {
     if (page_ == Page::Main) return false;
     go(Page::Main);
@@ -517,11 +522,10 @@ private:
     Ui::sectionTitle(body_, "Theme");
     static const char *const kThemes[] = {"Obsidian", "Ember", "Light"};
     lv_obj_t *tb = Ui::tabs(body_, kThemes, 3, s.theme,
-                            [](void *ud, int i) {
-                              Shell::applyTheme((uint8_t)i);
-                              static_cast<SettingsApp *>(ud)->go(Page::Display); // colours baked into widgets
+                            [](void *, int i) {
+                              Shell::applyTheme((uint8_t)i); // calls onThemeChanged -> rebuild
                             },
-                            this);
+                            nullptr);
     lv_obj_set_width(tb, lv_pct(100));
     Ui::toggleRow(body_, "24-hour clock", s.h24,
                   [](void *, int on) {

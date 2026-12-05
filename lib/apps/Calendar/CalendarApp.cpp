@@ -6,6 +6,7 @@
 
 #include "AppKit.h"
 #include "Settings.h"
+#include "AppManager.h"
 #include "Storage.h"
 #include "Stores.h"
 #include "TimeService.h"
@@ -358,6 +359,15 @@ private:
                                  },
                                  this);
       lv_obj_set_style_text_color(del, Theme::pal().error, 0);
+      // hand the event to Reminders for an extra, independently editable reminder
+      Ui::button(br, LV_SYMBOL_BELL, false,
+                 [](void *ud) {
+                   CalendarApp *s = static_cast<CalendarApp *>(ud);
+                   Ui::closeModal();
+                   AppManager::launch(AppId::Reminders,
+                                      makeIntent("create", s->edit_.title, (int32_t)s->edit_.when));
+                 },
+                 this);
     }
     lv_obj_t *save = Ui::button(br, "Save", true, [](void *ud) { static_cast<CalendarApp *>(ud)->commit(); }, this);
     lv_obj_set_flex_grow(save, 1);

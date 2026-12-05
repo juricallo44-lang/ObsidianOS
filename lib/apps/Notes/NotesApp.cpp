@@ -53,8 +53,9 @@ public:
     if (intentIs(in, "create")) {
       saveEditor();
       createNote(in.str);
-    } else if (intentIs(in, "open")) {
-      int i = find(in.str);
+    } else if (intentIs(in, "open") || intentIs(in, "open_path")) {
+      // "open" carries the note file name, "open_path" the absolute path (Files)
+      int i = find(intentIs(in, "open_path") ? Storage::baseName(in.str) : in.str);
       if (i >= 0) openNote(i);
       else Toast::warning("Note not found");
     }

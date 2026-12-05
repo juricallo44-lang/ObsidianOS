@@ -339,7 +339,7 @@ private:
     switch (kindOf(e)) {
     case Kind::Text:
       if (!strncmp(path_, FS_ROOT "/notes", strlen(FS_ROOT "/notes")) && Storage::hasExt(e.name, "txt"))
-        AppManager::launch(AppId::Notes, makeIntent("open", e.name));
+        AppManager::launch(AppId::Notes, makeIntent("open_path", p));
       else AppManager::launch(AppId::Books, makeIntent("open_path", p));
       break;
     case Kind::Image: AppManager::launch(AppId::Photos, makeIntent("open_path", p)); break;

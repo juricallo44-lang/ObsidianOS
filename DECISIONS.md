@@ -14,7 +14,7 @@ One line per autonomous decision: decision — reason.
 - HTTPS uses ESP-IDF `esp_http_client` with `esp_crt_bundle_attach` (sdkconfig has `CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_FULL=1`) — verified TLS with the built-in Mozilla CA bundle, native redirect handling and timeouts.
 - ESP-NOW send callback signature is derived from `esp_now_send_cb_t` via a template trait — works on IDF 5.x before and after the `wifi_tx_info_t` change without version-specific code paths.
 - ES8311 coefficients: all supported rates run MCLK = 256 x fs, for which the esp-bsp coefficient table row is identical (pre_div 1, mult x1, adc/dac div 1, lrck 0x00FF, bclk div 4, osr 0x10) — so rate changes only reconfigure I2S.
-- No host C/C++ compiler was installed on this machine; at the user's request WinLibs GCC 16.2.0 (POSIX threads, UCRT) was installed with winget (`BrechtSanders.WinLibs.POSIX.UCRT`), which puts `mingw64in` on the user PATH — see Phase 3.
+- No host C/C++ compiler was installed on this machine; at the user's request WinLibs GCC 16.2.0 (POSIX threads, UCRT) was installed with winget (`BrechtSanders.WinLibs.POSIX.UCRT`), which puts `mingw64\bin` on the user PATH — see Phase 3.
 
 ## Phase 2 — services and shell
 - `__int128` is unavailable on Xtensa: `percentOfCents` splits cents into a multiple of 10000 plus remainder so every product fits in int64 — same rounding, no overflow for realistic amounts.
@@ -27,7 +27,7 @@ One line per autonomous decision: decision — reason.
 - Bundled books are fresh retellings of Aesop (public domain) plus an original story; pictures are procedurally generated BMPs; the WAV is a generated arpeggio — no third-party assets.
 - Launcher visual design follows the user's reference photo instead of §5.1's tile geometry: charcoal background, a 50 px header (big clock, status subtitle, round lock button), a 3x4 grid of 56 px rounded-square tiles with the label under the tile (73 px rows), 12 px page dots and a 78 px dock — 50+292+12+78 = 432 px; per the user's request, no wordmark or logo.
 - Accent tiles follow the reference's orange/slate rhythm (slots 0, 3, 5, 8, 11 of every page) — slot 0 keeps §5.2's featured apps (Phone, Maps, Convert, Metro Run) accented.
-- Theme 1 is named "Ember" (orange-on-charcoal, the reference look) rather than the prompt's "Schematik Classic" name — the user asked for the Schematik logo to be removed, and the name is third-party branding.
+- Theme 1 is named "Ember" (orange-on-charcoal, the reference look) instead of the name in the prompt, which carried third-party branding the user asked to remove.
 - Settings (NVS) are loaded before the panel and touch init, ahead of §3's step 8 — the stored panel variant, inversion, byte swap and touch map must be known when the hardware is configured; NVS needs no file system.
 - The UI task owns the splash, the backlight fade-in and the boot chime — they need LVGL, so they run on the UI task after it starts rather than in `setup()`.
 - The task watchdog is (re)configured from the UI task with an 8 s timeout and no idle-task watch — a TLS handshake on Core 0 may legitimately hog the CPU for seconds; the UI task itself is watched.
@@ -66,3 +66,11 @@ One line per autonomous decision: decision — reason.
 - Settings' reset actions ask twice (confirm, then type `RESET`) and restart 1.2 s later from an `lv_timer`, so the toast is visible and no blocking delay is needed.
 - About reads task stack high-water marks with `xTaskGetHandle` on the task names from `main.cpp` (stack units are bytes on ESP-IDF); with `LV_MEM_CUSTOM` LVGL allocates from PSRAM, so About reports PSRAM rather than an LVGL pool.
 - Panel and touch knobs set in About apply immediately where the hardware allows (invert, BGR, byte swap, touch transform) and are saved to NVS; the init variant and touch register map are saved and used after a restart.
+
+## Phase 5 — integration hardening
+- Theme switching: shared styles update through `lv_obj_report_style_change`; colours an app baked in at build time are refreshed by the new `AppBase::onThemeChanged()` hook — an app returns true if it rebuilt itself (Settings), otherwise the shell recreates the visible app outside the triggering event (onPause/onDestroy save its data first) and marks paused apps stale so they are rebuilt on their next open.
+- Status bar additions: the spinner also shows while Wi-Fi is connecting, and a running countdown timer shows its remaining time (muted while paused). ESP-NOW peer presence stays in Messages/Phone rather than the 28 px bar.
+- `-DSTRESS_TEST` (`pio run -e stress`) skips onboarding and the lock screen and runs `StressTest`: per app one warm-up open/close (lazy shared allocations: icon cache, seeded files, statics), then 20 open/close cycles, ~0.9 s settle, and internal + PSRAM free compared against the value before the 20 cycles (tolerance 2 KB). Results: serial log, `/littlefs/stress_report.txt`, on-screen summary. It needs the board — it could only be compiled here.
+- §4.6 conformance: Files opens notes with `open_path` (absolute path; Notes still accepts `open` with a file name) and Calendar's event sheet has a bell button that hands the event to Reminders with `create` — in addition to the automatic linked reminder.
+- Input hints are a muted label inside the text field (shown while it is empty) rather than LVGL's textarea hint API, and the forbidden-words grep of Phase 6 runs clean over `src lib include`.
+- Clock now cancels its pending world-clock rebuild in `onDestroy` (found by auditing every `lv_async_call` against its cancel).

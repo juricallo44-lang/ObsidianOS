@@ -31,6 +31,7 @@ void closeRecent(AppId id);
 void closeAllRecents();
 const lv_img_dsc_t *snapshot(AppId id); // last screenshot of a paused app (or nullptr)
 
+void themeChanged();           // after Theme::apply: restyle or recreate every alive app
 void setFullscreen(bool on);  // current app asks for the whole 320x480 screen
 bool fullscreen();
 

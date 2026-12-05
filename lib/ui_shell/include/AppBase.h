@@ -37,6 +37,10 @@ public:
   virtual bool onBack() { return false; } // true = handled internally
   virtual void onEvent(const UiEvent &) {}
   virtual void onIntent(const Intent &) {}
+  // Theme switched. Shared styles update by themselves; return true if the app
+  // also refreshed its own baked colours, false to let the shell recreate it
+  // (onPause/onDestroy save state first).
+  virtual bool onThemeChanged() { return false; }
 
 protected:
   // network GET whose result is routed back to this app's onEvent (NetResult)

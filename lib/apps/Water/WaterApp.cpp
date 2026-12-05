@@ -288,16 +288,16 @@ private:
     lv_textarea_set_text(wIn_, "");
     if (imperial_) {
       lv_label_set_text(hLbl_, "Height (feet and inches)");
-      lv_textarea_set_placeholder_text(hIn_, "ft");
+      Ui::setHint(hIn_, "ft");
       lv_obj_clear_flag(h2In_, LV_OBJ_FLAG_HIDDEN);
       lv_label_set_text(wLbl_, "Weight (lb)");
-      lv_textarea_set_placeholder_text(wIn_, "lb");
+      Ui::setHint(wIn_, "lb");
     } else {
       lv_label_set_text(hLbl_, "Height (cm)");
-      lv_textarea_set_placeholder_text(hIn_, "cm");
+      Ui::setHint(hIn_, "cm");
       lv_obj_add_flag(h2In_, LV_OBJ_FLAG_HIDDEN);
       lv_label_set_text(wLbl_, "Weight (kg)");
-      lv_textarea_set_placeholder_text(wIn_, "kg");
+      Ui::setHint(wIn_, "kg");
     }
     calcBmi();
   }
