@@ -44,3 +44,8 @@
 - Verified by build and tests: `pio run -e es3c35p` rc 0 with 0 own warnings (flash 37.2 %); `pio run -e stress` rc 0; `pio test -e native` 44/44 pass; `pio run -t buildfs` rc 0.
 - Verified on the board: Phone's five tabs, the Internet tab (status line, set-up text), the account sheet and its validation.
 - Still needs a real call against a Linphone account: registration on sip.linphone.org, audio quality, echo cancellation, NAT traversal on the user's network, and the incoming-call path.
+
+## Weather, graphical browser, music player, touch calibration
+- Commits: app text-overlap audit fixes; Weather 48 h / 16 days / day details; os_logic rich HTML (pictures, quotes, rules, captions); Browser pictures; os_logic equalizer + ID3/MP3 parsing; AudioService MP3 + EQ; os_logic play queue; Music app; touch calibration.
+- Verified by build and tests: `pio run -e es3c35p` rc 0 with 0 own warnings (flash 38.6 %); `pio test -e native` 58/58 pass (new: weather, rich HTML, EQ filters, ID3/Xing parsing, play queue, touch-calibration fit).
+- Not verified on the board yet (it was not connected): MP3 decoding speed and sound, the equalizer by ear, the library scan on a real SD card, cover art, the Music screens, the calibration screen with a finger, and picture decoding in the Browser.

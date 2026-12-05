@@ -20,7 +20,8 @@
 | Browser | `open_url` | URL | - | Bookmarks, News |
 | Reminders | `create` | title | time (time_t) | Calendar (event sheet, bell button) |
 | Clock | `timer`, `alarms` | - | - | Control Center |
-| Books, Photos, Music | `open_path` | absolute file path | - | Files |
+| Books, Photos | `open_path` | absolute file path | - | Files |
+| Music | `open_path` | absolute path of an .mp3 or .wav file (plays it and opens Now Playing) | - | Files |
 | any app | `notification` | - | notification argument | Control Center (tap on a notification) |
 | Settings | `page` | `wifi` (opens the Wi-Fi page) | - | News (offline hint) |
 
