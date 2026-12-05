@@ -61,6 +61,12 @@ public:
   }
 
   void onResume() override {
+    float oldLat = lat_, oldLon = lon_;
+    loadCity(); // Maps can change the location while this app sits in the background
+    if (lat_ != oldLat || lon_ != oldLon) {
+      fetch(true);
+      return;
+    }
     time_t at = 0;
     char *c = NetService::cacheRead("weather", &at);
     bool stale = !c || TimeService::now() - at > (time_t)kStaleSec;

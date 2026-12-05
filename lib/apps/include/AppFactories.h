@@ -26,6 +26,8 @@ AppBase *createBreatheApp();
 AppBase *createCoinApp();
 AppBase *createRandomApp();
 AppBase *createMultiplyApp();
+AppBase *createCompassApp();
+AppBase *createMapsApp();
 AppBase *createCameraApp();
 AppBase *createMusicApp();
 AppBase *createPhotosApp();
@@ -62,7 +64,7 @@ AppBase *createWalletApp();
 #define OS_FACTORY_Contacts (&createContactsApp)
 #define OS_FACTORY_Mail (&createMailApp)
 #define OS_FACTORY_Browser (&createBrowserApp)
-#define OS_FACTORY_Maps nullptr
+#define OS_FACTORY_Maps (&createMapsApp)
 #define OS_FACTORY_Tasks (&createTasksApp)
 #define OS_FACTORY_Reminders (&createRemindersApp)
 #define OS_FACTORY_Journal (&createJournalApp)
@@ -72,7 +74,7 @@ AppBase *createWalletApp();
 #define OS_FACTORY_Breathe (&createBreatheApp)
 #define OS_FACTORY_Wallet (&createWalletApp)
 #define OS_FACTORY_Books (&createBooksApp)
-#define OS_FACTORY_Compass nullptr
+#define OS_FACTORY_Compass (&createCompassApp)
 #define OS_FACTORY_Bookmarks (&createBookmarksApp)
 #define OS_FACTORY_Convert (&createConvertApp)
 #define OS_FACTORY_TipSplit (&createTipSplitApp)

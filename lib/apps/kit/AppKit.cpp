@@ -389,4 +389,34 @@ bool saveBmp(const char *path, const lv_color_t *px, int w, int h) {
 }
 
 const char *photosDir() { return Storage::sdMounted() ? SD_ROOT "/photos" : FS_ROOT "/photos"; }
+
+static const char *kMapPinsPath = FS_ROOT "/maps_pins.json";
+
+int loadMapPins(MapPin *out, int max) {
+  JsonDocument doc(Json::psram());
+  if (!Storage::loadJson(kMapPinsPath, doc)) return 0;
+  int n = 0;
+  for (JsonObject o : doc["pins"].as<JsonArray>()) {
+    if (n >= max) break;
+    float lat = o["la"] | 999.0f, lon = o["lo"] | 999.0f;
+    if (lat < -90.0f || lat > 90.0f || lon < -180.0f || lon > 180.0f) continue; // skip corrupt entries
+    strlcpy(out[n].name, o["n"] | "Pin", sizeof(out[n].name));
+    out[n].lat = lat;
+    out[n].lon = lon;
+    ++n;
+  }
+  return n;
+}
+
+bool saveMapPins(const MapPin *pins, int count) {
+  JsonDocument doc(Json::psram());
+  JsonArray arr = doc["pins"].to<JsonArray>();
+  for (int i = 0; i < count; ++i) {
+    JsonObject o = arr.add<JsonObject>();
+    o["n"] = pins[i].name;
+    o["la"] = pins[i].lat;
+    o["lo"] = pins[i].lon;
+  }
+  return Storage::saveJson(kMapPinsPath, doc);
+}
 } // namespace Kit

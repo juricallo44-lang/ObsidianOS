@@ -41,6 +41,16 @@ bool saveBmp(const char *path, const lv_color_t *px, int w, int h);
 // Folder for user pictures: /sd/photos when the card is mounted, else /littlefs/photos.
 const char *photosDir();
 
+// ---- map pins (shared by Maps and Compass), stored in /littlefs/maps_pins.json
+struct MapPin {
+  char name[32];
+  float lat;
+  float lon;
+};
+constexpr int kMaxMapPins = 50;
+int loadMapPins(MapPin *out, int max);           // returns the count (0 when missing)
+bool saveMapPins(const MapPin *pins, int count);
+
 // ---- small text / date helpers
 // Local midnight of the day containing t.
 time_t dayStart(time_t t);

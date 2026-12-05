@@ -697,6 +697,12 @@ char *cacheRead(const char *name, time_t *savedAt) {
   return buf;
 }
 
+bool cacheRemove(const char *name) {
+  char path[96];
+  snprintf(path, sizeof(path), FS_ROOT "/cache/%s.json", name);
+  return !Storage::exists(path) || Storage::remove(path);
+}
+
 const char *errorText(int32_t code) {
   switch (code) {
   case kErrConnect: return "Could not connect (DNS or network)";

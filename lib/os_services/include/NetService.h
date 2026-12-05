@@ -27,6 +27,7 @@ bool tlsVerified();                  // true: CA bundle validation in use
 // offline cache helpers (/littlefs/cache/<name>.json, prefixed with a timestamp line)
 bool cacheWrite(const char *name, const char *body, size_t len);
 char *cacheRead(const char *name, time_t *savedAt); // PSRAM, caller frees
+bool cacheRemove(const char *name);                 // e.g. after the weather location changes
 
 // Payload layout for ParseKind::HtmlText: "<text>\0<links>\0" where links are
 // "n url\n" lines; UiEvent.len = strlen(text). i1 bit 8 = body truncated.
