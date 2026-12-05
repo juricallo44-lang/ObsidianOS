@@ -146,6 +146,14 @@ uint32_t s_dropPeerAt = 0;
 
 bool macEq(const uint8_t *a, const uint8_t *b) { return memcmp(a, b, 6) == 0; }
 
+// The channel to tell nodes: the router's while Wi-Fi is connected, else the
+// ESP-NOW home channel. Not the radio's current channel, which is briefly
+// another one while a Wi-Fi scan runs.
+uint8_t homeChannel() {
+  uint8_t ch = SystemState::snapshot().channel;
+  return ch >= kFirstChannel && ch <= kLastChannel ? ch : EspNowHub::channel();
+}
+
 void lock() { xSemaphoreTake(s_mx, portMAX_DELAY); }
 void unlock() { xSemaphoreGive(s_mx); }
 
@@ -226,7 +234,7 @@ void myNick(char out[kNameLen + 1]) {
 void sendBeat(Node &n, uint32_t now) {
   Beat b{};
   b.state = (s_viewing && s_active >= 0 && &s_nodes[s_active] == &n) ? 1 : 0;
-  b.channel = EspNowHub::channel();
+  b.channel = homeChannel();
   uint8_t pkt[kEspNowMax];
   size_t len = encodeBeat(b, pkt, sizeof(pkt));
   if (len) esp_now_send(n.mac, pkt, len); // an encrypted peer
@@ -246,7 +254,7 @@ void sendHere(const Node &n) {
   memcpy(h.target, n.mac, 6);
   memcpy(h.mac, s_mac, 6);
   myNick(h.nick);
-  h.channel = EspNowHub::channel();
+  h.channel = homeChannel();
   h.trusted = trustedIndex(n.mac) >= 0 ? 1 : 0;
   uint8_t pkt[kEspNowMax];
   size_t len = encodeHere(h, pkt, sizeof(pkt));

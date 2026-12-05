@@ -402,7 +402,16 @@ static void test_cam_channel_scan() {
   TEST_ASSERT_EQUAL(3, sc.channel());
   s = sc.tick(t + kDwellMs + 6);
   TEST_ASSERT_FALSE(s.setChannel); // already on channel 3
-  // the device moved (joined a router on channel 11) and says so
+  // one stray report (the device's radio briefly elsewhere) does not move the node
+  sc.onChannelReport(1, t + 2000);
+  TEST_ASSERT_EQUAL(3, sc.channel());
+  sc.onChannelReport(3, t + 2100); // back to normal: the stray report is forgotten
+  sc.onChannelReport(1, t + 2200);
+  TEST_ASSERT_EQUAL(3, sc.channel());
+  sc.onChannelReport(3, t + 2300);
+  // the device moved (joined a router on channel 11) and says so twice
+  sc.onChannelReport(11, t + 2900);
+  TEST_ASSERT_EQUAL(3, sc.channel());
   sc.onChannelReport(11, t + 3000);
   TEST_ASSERT_EQUAL(11, sc.channel());
   s = sc.tick(t + 3001);

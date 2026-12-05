@@ -607,8 +607,17 @@ void ChannelScan::onTraffic(uint32_t now) {
 
 void ChannelScan::onChannelReport(uint8_t channel, uint32_t now) {
   if (channel < kFirstChannel || channel > kLastChannel) return;
-  if (channel != ch_ || state_ != State::Locked) lock(channel, now);
-  else since_ = now;
+  if (state_ == State::Locked && channel == ch_) {
+    reportCh_ = 0;
+    since_ = now;
+    return;
+  }
+  if (channel != reportCh_) { // first report of this channel: wait for another
+    reportCh_ = channel;
+    return;
+  }
+  reportCh_ = 0;
+  lock(channel, now);
 }
 
 // ------------------------------------------------------------ flow control

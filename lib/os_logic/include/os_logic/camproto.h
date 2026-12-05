@@ -247,7 +247,10 @@ public:
   Step tick(uint32_t now);
   void onReply(uint8_t channel, bool trusted, uint32_t now); // a device answered on this channel
   void onTraffic(uint32_t now);                              // any packet from a paired device
-  void onChannelReport(uint8_t channel, uint32_t now);      // a device says it is on this channel now
+  // A device says it is on this channel now. A different channel must be reported
+  // twice in a row before the node moves: one stray report (a device's radio
+  // briefly elsewhere during a Wi-Fi scan) must not break the link.
+  void onChannelReport(uint8_t channel, uint32_t now);
   State state() const { return state_; }
   uint8_t channel() const { return ch_; }
   uint32_t sweeps() const { return sweeps_; }
@@ -262,6 +265,7 @@ private:
   uint8_t replies_[kLastChannel + 1] = {};
   uint32_t sweeps_ = 0;
   uint32_t lastAnnounce_ = 0;
+  uint8_t reportCh_ = 0; // a different channel reported once, waiting for a second report
   void lock(uint8_t ch, uint32_t now);
   void rescan(uint32_t now, uint8_t from);
 };
