@@ -26,6 +26,7 @@ AppBase *createBreatheApp();
 AppBase *createCoinApp();
 AppBase *createRandomApp();
 AppBase *createMultiplyApp();
+AppBase *createWeatherApp();
 AppBase *createBookmarksApp();
 AppBase *createContactsApp();
 AppBase *createCalendarApp();
@@ -41,7 +42,7 @@ AppBase *createWalletApp();
 
 #define OS_FACTORY_Phone nullptr
 #define OS_FACTORY_Messages nullptr
-#define OS_FACTORY_Weather nullptr
+#define OS_FACTORY_Weather (&createWeatherApp)
 #define OS_FACTORY_News nullptr
 #define OS_FACTORY_Clock (&createClockApp)
 #define OS_FACTORY_Calculator (&createCalculatorApp)
