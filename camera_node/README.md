@@ -71,6 +71,10 @@ pio run -d camera_node -t upload --upload-port COMx
 pio device monitor -d camera_node
 ```
 
+The node logs to the USB-to-serial port (UART0, 115200 baud). If you only use
+the board's native USB port, set `-DARDUINO_USB_CDC_ON_BOOT=1` in
+`camera_node/platformio.ini`.
+
 Modules with quad PSRAM (N8R2, N4R2) need `memory_type = qio_qspi` and
 `psram_type = qio` in `camera_node/platformio.ini`.
 

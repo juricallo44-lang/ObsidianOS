@@ -189,7 +189,8 @@ void saveTrusted() {
 
 void loadTrusted() {
   g_nTrusted = g_prefs.getUChar("n", 0);
-  if (g_nTrusted > kMaxTrusted || g_prefs.getBytes("t", g_trusted, sizeof(g_trusted)) != sizeof(g_trusted)) {
+  if (g_nTrusted > kMaxTrusted || !g_prefs.isKey("t") ||
+      g_prefs.getBytes("t", g_trusted, sizeof(g_trusted)) != sizeof(g_trusted)) {
     g_nTrusted = 0;
     memset(g_trusted, 0, sizeof(g_trusted));
   }
@@ -750,8 +751,14 @@ void scanTick(uint32_t now) {
   ChannelScan::Step s = g_scan.tick(now);
   if (s.setChannel) {
     esp_wifi_set_channel(g_scan.channel(), WIFI_SECOND_CHAN_NONE);
-    Serial.printf("scan: channel %u%s\n", (unsigned)g_scan.channel(),
-                  g_scan.state() == ChannelScan::State::Locked ? " (locked)" : "");
+  }
+  static ChannelScan::State lastState = ChannelScan::State::Scanning;
+  static uint8_t lastCh = 0;
+  if (g_scan.state() != lastState || (lastState == ChannelScan::State::Locked && g_scan.channel() != lastCh)) {
+    lastState = g_scan.state();
+    lastCh = g_scan.channel();
+    if (lastState == ChannelScan::State::Locked) Serial.printf("scan: locked on channel %u\n", (unsigned)lastCh);
+    else Serial.println("scan: searching all channels");
   }
   if (s.announce) {
     sendHello();
@@ -812,7 +819,7 @@ void setup() {
   WiFi.disconnect();
   esp_wifi_set_ps(WIFI_PS_NONE); // radio always listening: lower latency
   esp_wifi_get_mac(WIFI_IF_STA, g_mac);
-  String name = g_prefs.getString("name", "");
+  String name = g_prefs.isKey("name") ? g_prefs.getString("name", "") : String();
   if (name.length()) strlcpy(g_name, name.c_str(), sizeof(g_name));
   else snprintf(g_name, sizeof(g_name), "Cam-%02X%02X", g_mac[4], g_mac[5]);
 
