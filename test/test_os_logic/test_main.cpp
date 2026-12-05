@@ -527,6 +527,8 @@ void test_text_and_hash() {
   TEST_ASSERT_EQUAL(WeatherGroup::Thunder, weatherGroup(95));
 }
 
+void runVoipTests(); // test_voip.cpp
+
 static int runAll() {
   UNITY_BEGIN();
   RUN_TEST(test_expr_precedence);
@@ -554,6 +556,7 @@ static int runAll() {
   RUN_TEST(test_mulaw_roundtrip);
   RUN_TEST(test_html_to_text);
   RUN_TEST(test_text_and_hash);
+  runVoipTests();
   return UNITY_END();
 }
 
