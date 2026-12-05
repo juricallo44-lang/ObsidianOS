@@ -30,6 +30,10 @@ AppBase *createNotesApp();
 AppBase *createTasksApp();
 AppBase *createShoppingApp();
 AppBase *createJournalApp();
+AppBase *createRemindersApp();
+AppBase *createHabitsApp();
+AppBase *createWaterApp();
+AppBase *createWalletApp();
 
 #define OS_FACTORY_Phone nullptr
 #define OS_FACTORY_Messages nullptr
@@ -45,13 +49,13 @@ AppBase *createJournalApp();
 #define OS_FACTORY_Browser nullptr
 #define OS_FACTORY_Maps nullptr
 #define OS_FACTORY_Tasks (&createTasksApp)
-#define OS_FACTORY_Reminders nullptr
+#define OS_FACTORY_Reminders (&createRemindersApp)
 #define OS_FACTORY_Journal (&createJournalApp)
 #define OS_FACTORY_Shopping (&createShoppingApp)
-#define OS_FACTORY_Habits nullptr
-#define OS_FACTORY_Water nullptr
+#define OS_FACTORY_Habits (&createHabitsApp)
+#define OS_FACTORY_Water (&createWaterApp)
 #define OS_FACTORY_Breathe (&createBreatheApp)
-#define OS_FACTORY_Wallet nullptr
+#define OS_FACTORY_Wallet (&createWalletApp)
 #define OS_FACTORY_Books nullptr
 #define OS_FACTORY_Compass nullptr
 #define OS_FACTORY_Bookmarks nullptr
