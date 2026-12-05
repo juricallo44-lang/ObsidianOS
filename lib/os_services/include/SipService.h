@@ -22,7 +22,7 @@ struct Account {
   bool enabled = false;
   char server[64] = "sip.linphone.org";
   char user[64] = "";
-  Transport transport = Transport::Udp;
+  Transport transport = Transport::Tcp; // UDP drops large INVITEs here (no IP reassembly)
 };
 
 struct CallInfo {

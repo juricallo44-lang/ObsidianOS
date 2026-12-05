@@ -789,7 +789,7 @@ private:
     Ui::label(box, "Password", Theme::small());
     aPass_ = Ui::input(box, SipService::hasPassword() ? "Saved - leave empty to keep it" : "Password", Ui::InputKind::Password, 63);
     Ui::label(box, "Transport", Theme::small());
-    lv_obj_t *dd = Ui::dropdown(box, "UDP (TCP fallback)\nTCP\nTLS (encrypted signalling)", acctTr_,
+    lv_obj_t *dd = Ui::dropdown(box, "UDP (can miss incoming calls)\nTCP (recommended)\nTLS (encrypted signalling)", acctTr_,
                                 [](void *ud, int i) { static_cast<PhoneApp *>(ud)->acctTr_ = i; }, this);
     lv_obj_set_width(dd, lv_pct(100));
     lv_obj_t *save = Ui::button(box, "Save", true, [](void *ud) { static_cast<PhoneApp *>(ud)->saveAccount(); }, this);

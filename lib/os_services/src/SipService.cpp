@@ -204,6 +204,7 @@ struct Media {
   uint32_t lastRtpMs = 0, startMs = 0, lastRtcpMs = 0;
   uint32_t lsr = 0, lsrRecvMs = 0;
   bool zrtpSeen = false;
+  uint32_t rxOther = 0; // packets on the RTP port that are not RTP (diagnostics)
   uint32_t closeAtMs = 0; // deferred socket close (the audio task may still be sending)
 };
 Media s_media;
@@ -761,6 +762,12 @@ bool mediaOpen() {
   return true; // no STUN answer: offer the best address we know
 }
 
+void fmtAddr(const sockaddr_in &a, char *out, size_t cap) {
+  uint32_t ip = ntohl(a.sin_addr.s_addr);
+  snprintf(out, cap, "%u.%u.%u.%u:%u", (unsigned)(ip >> 24), (unsigned)((ip >> 16) & 255),
+           (unsigned)((ip >> 8) & 255), (unsigned)(ip & 255), (unsigned)ntohs(a.sin_port));
+}
+
 void mediaStart(const char *ip, uint16_t port, uint16_t rtcpPort, int pt, int telPt) {
   sockaddr_in r = {};
   r.sin_family = AF_INET;
@@ -788,6 +795,9 @@ void mediaStart(const char *ip, uint16_t port, uint16_t rtcpPort, int pt, int te
   s_media.cycles = 0;
   s_media.lsr = 0;
   s_media.zrtpSeen = false;
+  s_media.rxOther = 0;
+  Log::printf("sip: media: local %s:%u, offered %s:%u, sending to %s:%u\n", s_conn.localIp,
+              (unsigned)s_media.localPort, s_media.pubIp, (unsigned)s_media.pubPort, ip, (unsigned)port);
   uint32_t now = millis();
   s_media.startMs = s_media.lastRtcpMs = now;
   s_media.lastRtpMs = 0;
@@ -827,7 +837,14 @@ void onRtp(const uint8_t *p, size_t n, const sockaddr_in &from, uint32_t now) {
     s_media.zrtpSeen = true; // the peer insists on ZRTP
     return;
   }
-  if (!ol::rtpParse(p, n, h, off, len)) return;
+  if (!ol::rtpParse(p, n, h, off, len)) {
+    if (s_media.on && s_media.rxOther++ == 0) {
+      char a[24];
+      fmtAddr(from, a, sizeof(a));
+      Log::printf("sip: media: non-RTP packet (%u bytes) from %s\n", (unsigned)n, a);
+    }
+    return;
+  }
   if (!s_media.on) return;
   if (!s_media.latched || from.sin_addr.s_addr != s_media.remote.sin_addr.s_addr ||
       from.sin_port != s_media.remote.sin_port) {
@@ -838,6 +855,9 @@ void onRtp(const uint8_t *p, size_t n, const sockaddr_in &from, uint32_t now) {
     s_media.remoteRtcp.sin_port = htons((uint16_t)(ntohs(from.sin_port) + 1));
     s_media.latched = true;
     portEXIT_CRITICAL(&s_mediaMux);
+    char a[24];
+    fmtAddr(from, a, sizeof(a));
+    Log::printf("sip: media: audio arriving from %s\n", a);
   }
   s_media.lastRtpMs = now;
   if (h.payloadType != s_media.pt) return; // telephone-events and comfort noise are not played
@@ -1562,7 +1582,9 @@ void loadAccount() {
   a.enabled = Settings::getInt(kNs, "on", 0) != 0;
   Settings::getStr(kNs, "srv", a.server, sizeof(a.server), "sip.linphone.org");
   Settings::getStr(kNs, "user", a.user, sizeof(a.user), "");
-  int tr = Settings::getInt(kNs, "tr", 0);
+  // TCP by default: lwIP here drops fragmented UDP (no IP reassembly), so a large
+  // INVITE over UDP (Linphone with ICE and many codecs) never arrives
+  int tr = Settings::getInt(kNs, "tr", 1);
   a.transport = tr == 2 ? Transport::Tls : (tr == 1 ? Transport::Tcp : Transport::Udp);
   char pass[96];
   Settings::getStr(kNs, "pass", pass, sizeof(pass), "");
@@ -1704,14 +1726,21 @@ void timers(uint32_t now) {
     } else if (s_call->st == CallState::Ringing && (int32_t)(now - s_call->ringDeadline) >= 0) {
       doHangup("No answer");
     } else if (s_call->st == CallState::Active && s_media.on) {
-      if (now - s_media.lastRtcpMs >= kRtcpIntervalMs) {
+      if ((int32_t)(now - s_media.lastRtcpMs) >= (int32_t)kRtcpIntervalMs) {
         s_media.lastRtcpMs = now;
         sendRtcp(now);
       }
       uint32_t last = s_media.lastRtpMs ? s_media.lastRtpMs : s_media.startMs;
-      if (now - last >= kNoMediaTimeoutMs)
+      // signed: mediaStart() stamps startMs with millis(), which can be later than now
+      if ((int32_t)(now - last) >= (int32_t)kNoMediaTimeoutMs) {
+        char a[24];
+        fmtAddr(s_media.remote, a, sizeof(a));
+        Log::printf("sip: media: nothing received in %u s (sent %lu packets to %s, offered %s:%u, %lu non-RTP)\n",
+                    (unsigned)(kNoMediaTimeoutMs / 1000), (unsigned long)s_media.txPackets, a, s_media.pubIp,
+                    (unsigned)s_media.pubPort, (unsigned long)s_media.rxOther);
         sendBye(s_media.zrtpSeen ? "Peer requires encryption: set Media encryption to None in Linphone"
                                  : "No audio from the peer (network or firewall)");
+      }
     }
   }
   if (s_media.closeAtMs && (int32_t)(now - s_media.closeAtMs) >= 0) mediaClose();
