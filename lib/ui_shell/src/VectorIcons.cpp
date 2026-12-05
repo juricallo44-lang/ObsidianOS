@@ -22,8 +22,10 @@ enum Op : int16_t { E = 0, L, R, F, C, D, A, P, Q, G, W, K, U };
 
 #define ICON(name, ...) const int16_t name[] = {__VA_ARGS__, E}
 
-ICON(iPhone, W, 5, A, 36, 12, 24, 100, 172, W, 4, F, 6, 10, 10, 12, 4, F, 26, 32, 12, 10, 4);
-ICON(iMessages, R, 7, 9, 34, 25, 9, G, 3, 14, 31, 14, 41, 24, 33, D, 15, 21, 2, D, 24, 21, 2, D, 33, 21, 2);
+// handset: a thick quarter-arc body with an ear pad (top left) and a mouth pad (bottom right)
+ICON(iPhone, W, 8, A, 38, 10, 26, 90, 180, F, 5, 3, 16, 13, 5, F, 32, 27, 13, 16, 5);
+// speech bubble: the tail hangs from the bottom edge, the dots sit on the bubble's centre line
+ICON(iMessages, R, 6, 8, 36, 26, 9, G, 3, 13, 33, 13, 42, 23, 33, D, 15, 21, 2, D, 24, 21, 2, D, 33, 21, 2);
 ICON(iSun, C, 24, 24, 8, L, 24, 5, 24, 10, L, 24, 38, 24, 43, L, 5, 24, 10, 24, L, 38, 24, 43, 24, L, 11, 11, 14, 14, L,
      34, 34, 37, 37, L, 37, 11, 34, 14, L, 14, 34, 11, 37);
 ICON(iNews, R, 6, 9, 36, 30, 5, R, 13, 16, 9, 8, 1, L, 28, 16, 35, 16, L, 28, 24, 35, 24, L, 13, 32, 35, 32);
@@ -41,7 +43,9 @@ ICON(iTasks, C, 24, 24, 17, W, 5, P, 3, 16, 24, 22, 30, 33, 18);
 ICON(iBell, P, 2, 13, 32, 13, 20, A, 24, 20, 11, 180, 360, L, 35, 20, 35, 32, L, 9, 33, 39, 33, D, 24, 39, 3);
 ICON(iJournal, R, 10, 6, 28, 36, 4, L, 16, 6, 16, 42, Q, 5, 25, 6, 25, 19, 29, 16, 33, 19, 33, 6);
 ICON(iCart, P, 6, 5, 9, 11, 9, 16, 30, 37, 30, 41, 16, 13, 16, D, 18, 37, 3, D, 33, 37, 3);
-ICON(iTarget, C, 24, 24, 17, C, 24, 24, 9, D, 24, 24, 3);
+// habit streak grid: done days filled, open days outlined
+ICON(iTarget, F, 6, 6, 10, 10, 3, F, 19, 6, 10, 10, 3, F, 32, 6, 10, 10, 3, F, 6, 19, 10, 10, 3, F, 19, 19, 10, 10, 3, W,
+     3, R, 32, 19, 10, 10, 3, W, 4, F, 6, 32, 10, 10, 3, W, 3, R, 19, 32, 10, 10, 3, R, 32, 32, 10, 10, 3);
 ICON(iWater, A, 24, 28, 12, 340, 200, L, 35, 24, 24, 6, L, 13, 24, 24, 6, W, 3, A, 24, 28, 6, 100, 170);
 ICON(iBreathe, D, 24, 24, 5, W, 3, C, 24, 24, 11, W, 2, C, 24, 24, 17);
 ICON(iWallet, R, 6, 12, 36, 27, 6, R, 26, 20, 16, 11, 4, D, 32, 25, 2, L, 10, 12, 32, 6);
@@ -156,12 +160,19 @@ void fillRect(const Ctx &c, int x, int y, int w, int h, int r) {
   lv_canvas_draw_rect(s_canvas, px(c, x), px(c, y), px(c, w), px(c, h), &d);
 }
 
+// a full ring is drawn as a bordered circle of odd size (2R+1) centred on the
+// pixel, exactly like fillCircle, so dots inside rings sit dead centre (an LVGL
+// arc is 2R wide and its centre falls half a pixel up-left)
 void strokeCircle(const Ctx &c, int cx, int cy, int r) {
-  lv_draw_arc_dsc_t d;
-  lv_draw_arc_dsc_init(&d);
-  d.color = c.ink;
-  d.width = sw(c);
-  lv_canvas_draw_arc(s_canvas, px(c, cx), px(c, cy), px(c, r) + d.width / 2, 0, 360, &d);
+  lv_draw_rect_dsc_t d;
+  lv_draw_rect_dsc_init(&d);
+  d.bg_opa = LV_OPA_TRANSP;
+  d.border_color = c.ink;
+  d.border_width = sw(c);
+  d.border_opa = LV_OPA_COVER;
+  d.radius = LV_RADIUS_CIRCLE;
+  lv_coord_t rr = px(c, r) + d.border_width / 2;
+  lv_canvas_draw_rect(s_canvas, px(c, cx) - rr, px(c, cy) - rr, rr * 2 + 1, rr * 2 + 1, &d);
 }
 
 void fillCircle(const Ctx &c, int cx, int cy, int r) {
