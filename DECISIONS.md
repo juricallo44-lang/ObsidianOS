@@ -93,3 +93,12 @@ One line per autonomous decision: decision — reason.
 - Cover art: the embedded ID3 picture is decoded with the Browser's background picture decoder (JPEG with TJpgDec scaling, PNG with lodepng) to 132 x 132.
 - Bluetooth audio from the reference screens is not possible: the ESP32-S3 has Bluetooth LE only, no Classic Bluetooth (A2DP). The reference's purple accents were replaced by the ObsidianOS theme colours.
 - Touch calibration is an affine least-squares fit over five targets, applied in `TouchDriver` after the orientation transform. A new fit is applied live and reverts after 20 s unless saved, and a stored fit that fails the plausibility check is ignored at boot, so a bad calibration cannot leave the screen unusable. Changing the orientation toggles resets it.
+
+## Browser as a phone browser
+- Tested against a real site (pizzabulevard.al): every photo on it was a progressive JPEG, which TJpgDec rejects. Progressive JPEGs now go through `oslogic::pjpegDecode`, which decodes straight to 1/1..1/8 size and keeps only the coefficients that size needs plus a 64-bit nonzero mask per 8x8 block (refinement scans need to know which coefficients are already nonzero). A 1200x1600 photo shown at 300 px wide needs 0.9 MB instead of about 9 MB. Working memory is capped at 3 MB; above that a smaller size is decoded.
+- No JavaScript: pages are read from their HTML. Content that a site builds with scripts (on the test site, the dish menu) does not appear.
+- The user agent says `Mobile` to get phone layouts but does not claim to be Chrome, because pages served to full browsers tend to be script-only. `Accept` leaves out WebP and AVIF, so image CDNs send JPEG or PNG.
+- Only GET forms are sent (search boxes). POST forms are never sent: logins and payments must not go through a reader that can't show the page as the site intends, and the device has nowhere safe to keep cookies.
+- Text the fonts can't draw: decoration (arrows, shapes, dingbats, icon-font and emoji code points) is dropped; letters of other scripts still show as '?', so it is clear that text is missing.
+- Side-by-side boxes (`</span><span>` with nothing between) get a space, since a page shows them apart; words split by inline tags (`<b>bold</b>ly`) still join.
+- The picture viewer fetches the picture again for up to 640x960 rather than keeping large copies of every picture, which would not fit next to the page.

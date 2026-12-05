@@ -49,3 +49,10 @@
 - Commits: app text-overlap audit fixes; Weather 48 h / 16 days / day details; os_logic rich HTML (pictures, quotes, rules, captions); Browser pictures; os_logic equalizer + ID3/MP3 parsing; AudioService MP3 + EQ; os_logic play queue; Music app; touch calibration.
 - Verified by build and tests: `pio run -e es3c35p` rc 0 with 0 own warnings (flash 38.6 %); `pio test -e native` 58/58 pass (new: weather, rich HTML, EQ filters, ID3/Xing parsing, play queue, touch-calibration fit).
 - Not verified on the board yet (it was not connected): MP3 decoding speed and sound, the equalizer by ear, the library scan on a real SD card, cover art, the Music screens, the calibration screen with a finger, and picture decoding in the Browser.
+
+## Browser: real-site test, progressive JPEG, forms, tables, viewer
+- Commits: os_logic tables/GET forms/form URL; progressive JPEG decoder + cleaner page text; NetService mobile user agent and Accept; Browser tables, search forms, picture viewer, text size, find in page.
+- Real-site check on the PC (board not connected): pizzabulevard.al fetched with the new headers and run through the firmware's `htmlToText` and `pjpegDecode` compiled for the PC. Text, headings, links and all 12 photos come through; every photo is a progressive JPEG and decodes at all four sizes (full size matches Pillow at 42-48 dB PSNR). Its dish menu is built by JavaScript and does not appear.
+- Fuzzing: 1,200 randomly corrupted or truncated copies of two real photos decode or are rejected without a crash.
+- Verified by build and tests: `pio run -e es3c35p` rc 0 with 0 own warnings (flash 38.9 %); `pio test -e native` 62/62 pass (new: tables and forms, form URL encoding, progressive/baseline/grayscale/restart-marker JPEGs, memory limit, stop, truncated and corrupted files, box spacing, dropped symbols).
+- Not verified on the board: decoding speed of progressive photos on the ESP32-S3, the viewer's zoom and panning by finger, the on-screen keyboard in page search boxes, find-in-page highlighting, and text size switching.
