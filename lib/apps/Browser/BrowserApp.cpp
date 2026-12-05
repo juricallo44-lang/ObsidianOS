@@ -42,6 +42,14 @@ constexpr uint32_t kImgPollMs = 60;
 constexpr const char *kHome = "about:home";
 constexpr const char *kBookmarksPath = FS_ROOT "/bookmarks.json";
 constexpr const char *kHistoryPath = FS_ROOT "/browser_history.json";
+constexpr int kMaxForms = 16;
+constexpr int kMaxFields = 64;
+constexpr size_t kFormBuf = 6 * 1024;
+constexpr int kMaxBlocks = 768;  // rendered labels remembered for find in page
+constexpr int kViewMaxW = 640;   // picture viewer: largest copy decoded
+constexpr int kViewMaxH = 960;
+constexpr int kTextSizes = 4;
+constexpr lv_coord_t kNavH = 52;
 
 enum class Mode : uint8_t { Home, Loading, Html, Json, Text, Error };
 
@@ -67,6 +75,32 @@ struct WebImg {
   lv_obj_t *lbl;   // placeholder text (nullptr once the picture shows)
   lv_color_t *px;  // decoded RGB565 pixels (PSRAM)
   lv_img_dsc_t dsc;
+  bool hidden;     // a spacer or tracking pixel: never shown
+};
+
+struct FormInfo {
+  uint32_t actionOff; // 1 + offset into Store::formBuf, 0 = empty (the page itself)
+  bool post;
+};
+
+// One field the HTML reported; text fields get an input box on the page.
+struct FieldInfo {
+  void *app;
+  int16_t form;
+  oslogic::HtmlFieldKind kind;
+  uint32_t nameOff, valueOff, hintOff; // 1 + offset into Store::formBuf, 0 = empty
+  lv_obj_t *ta;
+};
+
+// A rendered label and the range of text_ it shows (find in page).
+struct Block {
+  lv_obj_t *obj;
+  uint32_t s, e;
+};
+
+struct ZoomCtx {
+  void *app;
+  int mode;
 };
 
 // PSRAM-resident bookkeeping (keeps the app object small)
@@ -82,7 +116,17 @@ struct Store {
   } hctx[kHomeMax];
   WebImg imgs[kMaxImages];
   char imgSrc[kImgSrcBuf];
+  FormInfo forms[kMaxForms];
+  FieldInfo fields[kMaxFields];
+  char formBuf[kFormBuf];
+  Block blocks[kMaxBlocks];
 };
+
+bool matchHere(const char *t, const char *q, size_t ql) {
+  for (size_t i = 0; i < ql; ++i)
+    if (!t[i] || tolower((unsigned char)t[i]) != tolower((unsigned char)q[i])) return false;
+  return true;
+}
 
 void *psAlloc(size_t n) { return heap_caps_calloc(1, n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT); }
 
@@ -169,6 +213,8 @@ bool resolveUrl(const char *base, const char *href, char *out, size_t cap) {
 
 bool linkSinkAdd(void *ctx, int index, const char *href);
 bool imageSinkAdd(void *ctx, int index, const oslogic::HtmlImage &img);
+bool formSinkForm(void *ctx, int index, const char *action, bool post);
+bool formSinkField(void *ctx, int index, const oslogic::HtmlField &f);
 
 // Picture formats the decoder can't show, judged from the address ("SVG"...); nullptr = try it.
 const char *kindFromUrl(const char *url) {
@@ -216,7 +262,7 @@ public:
     goBtn_ = Ui::button(bar, "Go", true, [](void *ud) { static_cast<BrowserApp *>(ud)->goOrStop(); }, this);
     lv_obj_set_width(goBtn_, 64);
 
-    const lv_coord_t barH = 44, navH = 52;
+    const lv_coord_t barH = 44, navH = kNavH;
     content_ = Ui::column(root, 8);
     lv_obj_add_style(content_, Theme::screen(), 0);
     lv_obj_set_pos(content_, 0, Ui::kHeaderH + barH + 4);
@@ -224,6 +270,8 @@ public:
     lv_obj_set_style_pad_bottom(content_, 16, 0);
     contW_ = w - lv_obj_get_style_pad_left(content_, LV_PART_MAIN) - lv_obj_get_style_pad_right(content_, LV_PART_MAIN);
     showImages_ = Settings::getInt("browser", "images", 1) != 0;
+    tsize_ = Settings::getInt("browser", "tsize", 1);
+    if (tsize_ < 0 || tsize_ >= kTextSizes) tsize_ = 1;
     imgTimer_ = lv_timer_create([](lv_timer_t *t) { static_cast<BrowserApp *>(t->user_data)->onImgTimer(); },
                                 kImgPollMs, this);
     lv_timer_pause(imgTimer_);
@@ -238,7 +286,7 @@ public:
     Ui::iconButton(nav, LV_SYMBOL_REFRESH, [](void *ud) { static_cast<BrowserApp *>(ud)->reload(); }, this, 44);
     Ui::iconButton(nav, LV_SYMBOL_HOME, [](void *ud) { static_cast<BrowserApp *>(ud)->navigate(kHome, true); }, this, 44);
     Ui::vecButton(nav, IconId::Star, [](void *ud) { static_cast<BrowserApp *>(ud)->bookmark(); }, this, 44);
-    Ui::iconButton(nav, LV_SYMBOL_UPLOAD, [](void *ud) { static_cast<BrowserApp *>(ud)->share(); }, this, 44);
+    Ui::iconButton(nav, "...", [](void *ud) { static_cast<BrowserApp *>(ud)->pageMenu(); }, this, 44);
 
     if (!store_ || !linkBuf_) {
       Ui::emptyState(content_, IconId::Browser, "Not enough memory to start the browser.");
@@ -255,6 +303,9 @@ public:
   void onDestroy() override {
     if (req_) NetService::cancel(req_);
     req_ = 0;
+    if (navTimer_) lv_timer_del(navTimer_);
+    navTimer_ = nullptr;
+    closeViewer(false);
     releaseAll();
     if (imgTimer_) lv_timer_del(imgTimer_);
     imgTimer_ = nullptr;
@@ -262,6 +313,14 @@ public:
 
   bool onBack() override {
     if (!store_) return false;
+    if (viewerOpen()) {
+      closeViewer(true);
+      return true;
+    }
+    if (findOpen_) {
+      closeFind();
+      return true;
+    }
     if (req_) {
       stop();
       return true;
@@ -275,6 +334,10 @@ public:
     if (ev.type != EventType::NetResult) return;
     if (imgReq_ && ev.requestId == imgReq_) {
       onImageData(ev);
+      return;
+    }
+    if (viewReq_ && ev.requestId == viewReq_) {
+      onViewData(ev);
       return;
     }
     if (ev.requestId != req_ || !req_) return;
@@ -328,6 +391,27 @@ public:
     return true;
   }
 
+  bool onFormAdd(int index, const char *action, bool post) {
+    if (index < 1 || index > kMaxForms) return false;
+    store_->forms[index - 1] = FormInfo{keepFormStr(action), post};
+    nForms_ = index;
+    return true;
+  }
+
+  bool onFieldAdd(int index, const oslogic::HtmlField &f) {
+    if (index < 1 || index > kMaxFields) return false;
+    FieldInfo &fi = store_->fields[index - 1];
+    fi = FieldInfo{};
+    fi.app = this;
+    fi.form = (int16_t)f.form;
+    fi.kind = f.kind;
+    fi.nameOff = keepFormStr(f.name);
+    fi.valueOff = keepFormStr(f.value);
+    fi.hintOff = keepFormStr(f.hint);
+    nFields_ = index;
+    return true;
+  }
+
 private:
   lv_obj_t *root_ = nullptr;
   lv_obj_t *titleLbl_ = nullptr;
@@ -363,6 +447,46 @@ private:
   size_t imgBytes_ = 0;
   bool showImages_ = true;
   lv_coord_t contW_ = 296;
+  bool truncated_ = false;
+  int tsize_ = 1; // 0 small .. 3 extra large
+  // forms
+  int nForms_ = 0;
+  int nFields_ = 0;
+  size_t formUsed_ = 0;
+  lv_timer_t *navTimer_ = nullptr; // form submits navigate outside the input's own event
+  char pendingUrl_[256] = {0};
+  // find in page
+  int nBlocks_ = 0;
+  lv_obj_t *findBar_ = nullptr;
+  lv_obj_t *findLbl_ = nullptr;
+  lv_obj_t *selLabel_ = nullptr;
+  char findQ_[64] = {0};
+  size_t findPos_ = (size_t)-1;
+  bool findOpen_ = false;
+  // picture viewer (built once, hidden when closed)
+  lv_obj_t *viewer_ = nullptr;
+  lv_obj_t *viewArea_ = nullptr;
+  lv_obj_t *viewImg_ = nullptr;
+  lv_obj_t *viewTitle_ = nullptr;
+  lv_obj_t *viewInfo_ = nullptr;
+  lv_obj_t *zoomBtn_[3] = {nullptr, nullptr, nullptr};
+  ZoomCtx zoomCtx_[3];
+  int viewIdx_ = -1;
+  int viewZoom_ = 0;
+  uint32_t viewReq_ = 0;
+  WebImage::Job *viewJob_ = nullptr;
+  lv_color_t *viewPx_ = nullptr;
+  lv_img_dsc_t viewDsc_{};
+
+  uint32_t keepFormStr(const char *str) {
+    size_t l = strlen(str) + 1;
+    if (l == 1 || formUsed_ + l > kFormBuf) return 0;
+    memcpy(store_->formBuf + formUsed_, str, l);
+    uint32_t off = (uint32_t)formUsed_ + 1;
+    formUsed_ += l;
+    return off;
+  }
+  const char *formStr(uint32_t off) const { return off ? store_->formBuf + off - 1 : ""; }
 
   void releaseAll() {
     freePage();
@@ -382,6 +506,8 @@ private:
   }
 
   void freePage() {
+    closeViewer(false);
+    closeFind();
     stopImages();
     if (store_) {
       for (int i = 0; i < nImgs_; ++i) {
@@ -405,9 +531,16 @@ private:
     linkUsed_ = 0;
     nLinks_ = 0;
     if (store_) memset(store_->linkOff, 0, sizeof(store_->linkOff));
+    nForms_ = nFields_ = 0;
+    formUsed_ = 0;
+    nBlocks_ = 0;
+    truncated_ = false;
+    if (store_) memset(static_cast<void *>(store_->fields), 0, sizeof(store_->fields));
   }
 
   void clearContent() {
+    selLabel_ = nullptr;
+    nBlocks_ = 0;
     lv_obj_clean(content_);
     moreBtn_ = nullptr;
     lv_obj_scroll_to_y(content_, 0, LV_ANIM_OFF);
@@ -576,6 +709,89 @@ private:
     AppManager::launch(AppId::Messages, makeIntent("share", cur_));
   }
 
+  void pageMenu() {
+    if (!store_) return;
+    const char *items[4] = {"Find in page", "Text size", "Share page",
+                            showImages_ ? "Turn pictures off" : "Turn pictures on"};
+    Ui::actionSheet("Page", items, 4, [](void *ud, int k) { static_cast<BrowserApp *>(ud)->onPageMenu(k); }, this);
+  }
+
+  void onPageMenu(int k) {
+    if (k == 0) {
+      startFind();
+    } else if (k == 1) {
+      static const char *const kSizes[kTextSizes] = {"Small", "Normal", "Large", "Extra large"};
+      Ui::actionSheet("Text size", kSizes, kTextSizes,
+                      [](void *ud, int i) { static_cast<BrowserApp *>(ud)->setTextSize(i); }, this);
+    } else if (k == 2) {
+      share();
+    } else if (k == 3) {
+      showImages_ = !showImages_;
+      Settings::setInt("browser", "images", showImages_ ? 1 : 0);
+      if (showImages_) {
+        // pictures left off on this page start loading now
+        for (int i = 0; i < nImgs_; ++i) {
+          WebImg &m = store_->imgs[i];
+          if (m.st != ImgState::Off) continue;
+          m.st = ImgState::Queued;
+          imageLabel(m, "Loading picture...");
+          updateImageTap(m);
+        }
+        kickImages();
+        Toast::show(ToastKind::Info, "Pictures on");
+      } else {
+        Toast::show(ToastKind::Info, "Pictures off for the next pages");
+      }
+    }
+  }
+
+  void setTextSize(int i) {
+    if (i < 0 || i >= kTextSizes || i == tsize_) return;
+    tsize_ = i;
+    Settings::setInt("browser", "tsize", i);
+    rerender();
+  }
+
+  const lv_font_t *bodyFont() const {
+    const lv_font_t *f[kTextSizes] = {Theme::font12(), Theme::font14(), Theme::font16(), Theme::font20()};
+    return f[tsize_];
+  }
+  const lv_font_t *smallFont() const {
+    const lv_font_t *f[kTextSizes] = {Theme::font12(), Theme::font12(), Theme::font14(), Theme::font16()};
+    return f[tsize_];
+  }
+  const lv_font_t *headFont(bool big) const {
+    const lv_font_t *b[kTextSizes] = {Theme::font16(), Theme::font20(), Theme::font20(), Theme::font28()};
+    const lv_font_t *m[kTextSizes] = {Theme::font14(), Theme::font16(), Theme::font16(), Theme::font20()};
+    return big ? b[tsize_] : m[tsize_];
+  }
+
+  // Lays the current page out again (text size changed), keeping pictures,
+  // links and form fields, down to where it had been rendered.
+  void rerender() {
+    if (!text_ || (mode_ != Mode::Html && mode_ != Mode::Text)) return;
+    closeFind();
+    lv_coord_t scroll = lv_obj_get_scroll_y(content_);
+    size_t rendered = pos_;
+    for (int i = 0; i < nImgs_; ++i) store_->imgs[i].box = store_->imgs[i].lbl = nullptr;
+    for (int i = 0; i < nFields_; ++i) store_->fields[i].ta = nullptr;
+    clearContent();
+    if (truncated_) addTruncatedNote();
+    pos_ = 0;
+    do {
+      size_t before = pos_;
+      renderMore();
+      if (pos_ == before) break;
+    } while (pos_ < rendered);
+    lv_obj_update_layout(content_);
+    lv_obj_scroll_to_y(content_, scroll, LV_ANIM_OFF);
+  }
+
+  void addTruncatedNote() {
+    lv_obj_t *c = Ui::card(content_);
+    Ui::labelWrap(c, "This page is larger than 256 KB; only the first part is shown.", Theme::small());
+  }
+
   // ------------------------------------------------------------ pages
   void errorPage(const char *title, const char *detail) {
     mode_ = Mode::Error;
@@ -596,7 +812,8 @@ private:
     Ui::label(content_, "Start", Theme::title());
     Ui::labelWrap(content_,
                   "Type an address above. Pages are shown in a simple layout with their pictures; tap a [n] link or "
-                  "a linked picture to follow it.",
+                  "a linked picture to follow it, any other picture to view it full screen. The ... button has "
+                  "Find in page and Text size.",
                   Theme::muted());
     Ui::toggleRow(content_, "Show pictures", showImages_,
                   [](void *ud, int on) {
@@ -655,10 +872,8 @@ private:
   void showBody(const char *body, size_t len, bool truncated) {
     freePage();
     clearContent();
-    if (truncated) {
-      lv_obj_t *c = Ui::card(content_);
-      Ui::labelWrap(c, "This page is larger than 256 KB; only the first part is shown.", Theme::small());
-    }
+    truncated_ = truncated;
+    if (truncated) addTruncatedNote();
     const char *p = body;
     while (p < body + len && isspace((unsigned char)*p)) ++p;
     if ((*p == '{' || *p == '[') && showJson(body, len)) {
@@ -684,7 +899,8 @@ private:
       }
       oslogic::HtmlLinkSink sink{linkSinkAdd, this};
       oslogic::HtmlImageSink imgSink{imageSinkAdd, this};
-      textLen_ = oslogic::htmlToText(body, len, text_, cap, &sink, &imgSink);
+      oslogic::HtmlFormSink formSink{formSinkForm, formSinkField, this};
+      textLen_ = oslogic::htmlToText(body, len, text_, cap, &sink, &imgSink, &formSink);
       if (textLen_ >= cap) textLen_ = cap - 1;
       text_[textLen_] = 0;
     } else {
@@ -751,14 +967,30 @@ private:
         ++pos_;
         continue;
       }
-      if (isHeading(c) || c == oslogic::kImageMarker || c == oslogic::kRuleMarker) {
+      if (isHeading(c) || c == oslogic::kImageMarker || c == oslogic::kRuleMarker || c == oslogic::kFieldMarker) {
         size_t s = pos_ + 1, e = s;
         while (e < textLen_ && text_[e] != '\n') ++e;
         if (c == oslogic::kImageMarker) addImageBox(atoi(text_ + s));
+        else if (c == oslogic::kFieldMarker) addFieldRow(atoi(text_ + s));
         else if (c == oslogic::kRuleMarker) addRule();
-        else addHeading(text_ + s, e - s, c == oslogic::kHeadingMarker1);
+        else addHeading(s, e, c == oslogic::kHeadingMarker1);
         pos_ = e;
         ++objs;
+        continue;
+      }
+      if (c == oslogic::kTableRowMarker || c == oslogic::kTableHeadMarker) {
+        // consecutive row lines make one table card
+        lv_obj_t *card = tableCard();
+        while (pos_ < textLen_ && objs < kRenderObjs &&
+               (text_[pos_] == oslogic::kTableRowMarker || text_[pos_] == oslogic::kTableHeadMarker)) {
+          size_t s = pos_ + 1, e = s;
+          while (e < textLen_ && text_[e] != '\n') ++e;
+          addTableRow(card, s, e, text_[pos_] == oslogic::kTableHeadMarker);
+          budget = budget > e - s ? budget - (e - s) : 0;
+          ++objs;
+          pos_ = e;
+          while (pos_ < textLen_ && text_[pos_] == '\n') ++pos_;
+        }
         continue;
       }
       size_t s = pos_, e = s;
@@ -786,14 +1018,16 @@ private:
     kickImages();
   }
 
-  void addHeading(const char *s, size_t n, bool big) {
+  void addHeading(size_t s, size_t e, bool big) {
     char buf[200];
+    size_t n = e - s;
     if (n >= sizeof(buf)) n = sizeof(buf) - 1;
-    memcpy(buf, s, n);
+    memcpy(buf, text_ + s, n);
     buf[n] = 0;
     lv_obj_t *l = Ui::labelWrap(content_, buf, big ? Theme::title() : Theme::text());
-    if (!big) lv_obj_set_style_text_font(l, Theme::font16(), 0);
+    lv_obj_set_style_text_font(l, headFont(big), 0);
     lv_obj_set_style_text_color(l, Theme::pal().accent, 0);
+    noteBlock(l, s, e);
     size_t re;
     for (size_t i = 0; i < n && nLinks_ > 0; ++i) {
       if (linkRefAt(buf, i, n, re)) { // a linked heading opens its link when tapped
@@ -821,16 +1055,37 @@ private:
     return true;
   }
 
+  void noteBlock(lv_obj_t *obj, size_t s, size_t e) {
+    if (nBlocks_ < kMaxBlocks) store_->blocks[nBlocks_++] = Block{obj, (uint32_t)s, (uint32_t)e};
+  }
+
   void addPara(size_t s, size_t e) {
     const char kind = mode_ == Mode::Html ? text_[s] : 0;
     const bool quote = kind == oslogic::kQuoteMarker, caption = kind == oslogic::kCaptionMarker;
     if (quote || caption) ++s;
     if (s >= e) return;
+    lv_obj_t *l = textLabel(content_, s, e, caption ? smallFont() : bodyFont());
+    if (!l) return;
+    if (quote) {
+      lv_obj_set_style_pad_left(l, 10, 0);
+      lv_obj_set_style_border_side(l, LV_BORDER_SIDE_LEFT, 0);
+      lv_obj_set_style_border_width(l, 3, 0);
+      lv_obj_set_style_border_color(l, Theme::pal().accent, 0);
+      lv_obj_set_style_text_color(l, Theme::pal().muted, 0);
+    } else if (caption) {
+      lv_obj_set_style_text_color(l, Theme::pal().muted, 0);
+      lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+    }
+  }
+
+  // A wrapped label for text_[s, e): [n] links in the accent colour (tapping
+  // one follows it), table cell separators shown as " | ".
+  lv_obj_t *textLabel(lv_obj_t *parent, size_t s, size_t e, const lv_font_t *font) {
     bool links = mode_ == Mode::Html && nLinks_ > 0;
-    size_t cap = (e - s) * 2 + 64;
+    size_t cap = (e - s) * 3 + 64;
     if (links) cap += (e - s) / 3 * 10;
     char *buf = static_cast<char *>(heap_caps_malloc(cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-    if (!buf) return;
+    if (!buf) return nullptr;
     if (links && !linkColor_[0]) {
       uint32_t c = lv_color_to32(Theme::pal().accent);
       snprintf(linkColor_, sizeof(linkColor_), "%06lX", (unsigned long)(c & 0xFFFFFF));
@@ -849,28 +1104,294 @@ private:
         any = true;
         continue;
       }
+      if (c == oslogic::kCellMarker) {
+        memcpy(buf + w, " | ", 3);
+        w += 3;
+        continue;
+      }
       if (links && c == '#') buf[w++] = '#';
       buf[w++] = c;
     }
     buf[w] = 0;
-    lv_obj_t *l = Ui::labelWrap(content_, buf, mode_ == Mode::Text ? Theme::text() : nullptr);
+    lv_obj_t *l = Ui::labelWrap(parent, buf, mode_ == Mode::Text ? Theme::text() : nullptr);
     heap_caps_free(buf);
+    lv_obj_set_style_text_font(l, font, 0);
     if (links) lv_label_set_recolor(l, true);
-    if (quote) {
-      lv_obj_set_style_pad_left(l, 10, 0);
-      lv_obj_set_style_border_side(l, LV_BORDER_SIDE_LEFT, 0);
-      lv_obj_set_style_border_width(l, 3, 0);
-      lv_obj_set_style_border_color(l, Theme::pal().accent, 0);
-      lv_obj_set_style_text_color(l, Theme::pal().muted, 0);
-    } else if (caption) {
-      lv_obj_set_style_text_font(l, Theme::font12(), 0);
-      lv_obj_set_style_text_color(l, Theme::pal().muted, 0);
-      lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
-    }
     if (any) {
       lv_obj_add_flag(l, LV_OBJ_FLAG_CLICKABLE);
       KIT_EVENT(l, BrowserApp, onParaClick, LV_EVENT_CLICKED);
     }
+    noteBlock(l, s, e);
+    return l;
+  }
+
+  lv_obj_t *tableCard() {
+    lv_obj_t *c = Ui::card(content_);
+    lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_all(c, 8, 0);
+    lv_obj_set_style_pad_row(c, 0, 0);
+    return c;
+  }
+
+  // One table row: short rows of 2..4 cells as aligned columns, anything
+  // wider as a single line with the cells separated.
+  void addTableRow(lv_obj_t *card, size_t s, size_t e, bool head) {
+    int cells = 1;
+    size_t longest = 0, cs = s;
+    for (size_t i = s; i <= e; ++i) {
+      if (i < e && text_[i] != oslogic::kCellMarker) continue;
+      if (i - cs > longest) longest = i - cs;
+      cs = i + 1;
+      if (i < e) ++cells;
+    }
+    lv_obj_t *row = lv_obj_create(card);
+    lv_obj_remove_style_all(row);
+    lv_obj_set_size(row, lv_pct(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_style_pad_column(row, 8, 0);
+    lv_obj_set_style_pad_ver(row, 5, 0);
+    lv_obj_set_style_border_side(row, LV_BORDER_SIDE_BOTTOM, 0);
+    lv_obj_set_style_border_width(row, 1, 0);
+    lv_obj_set_style_border_color(row, Theme::pal().divider, 0);
+    lv_obj_clear_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+    const lv_font_t *font = head ? headFont(false) : bodyFont();
+    if (cells >= 2 && cells <= 4 && longest <= 48) {
+      size_t a = s;
+      for (size_t i = s; i <= e; ++i) {
+        if (i < e && text_[i] != oslogic::kCellMarker) continue;
+        lv_obj_t *l = textLabel(row, a, i, font);
+        if (l) {
+          lv_obj_set_width(l, 1);
+          lv_obj_set_flex_grow(l, 1);
+          if (head) lv_obj_set_style_text_color(l, Theme::pal().accent, 0);
+        }
+        a = i + 1;
+      }
+    } else {
+      lv_obj_t *l = textLabel(row, s, e, font);
+      if (l && head) lv_obj_set_style_text_color(l, Theme::pal().accent, 0);
+    }
+  }
+
+  // A text field of a GET form: an input box and Go, which opens the form's
+  // address with every field of that form as the query.
+  void addFieldRow(int n) {
+    if (n < 1 || n > nFields_) return;
+    FieldInfo &f = store_->fields[n - 1];
+    if (f.ta || f.kind != oslogic::HtmlFieldKind::Text) return;
+    lv_obj_t *row = Ui::row(content_, 6);
+    lv_obj_set_width(row, lv_pct(100));
+    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    const char *hint = formStr(f.hintOff);
+    char h[64];
+    oslogic::sanitizeText(hint[0] ? hint : "Search", h, sizeof(h));
+    f.ta = Ui::input(row, h, Ui::InputKind::Text, 120);
+    lv_textarea_set_one_line(f.ta, true);
+    lv_obj_set_flex_grow(f.ta, 1);
+    lv_obj_set_width(f.ta, 10);
+    const char *value = formStr(f.valueOff);
+    if (value[0]) {
+      char v[128];
+      oslogic::sanitizeText(value, v, sizeof(v));
+      lv_textarea_set_text(f.ta, v);
+    }
+    auto submit = [](void *ud) {
+      auto *fi = static_cast<FieldInfo *>(ud);
+      static_cast<BrowserApp *>(fi->app)->submitForm(fi->form);
+    };
+    Ui::onInputDone(f.ta, submit, &f);
+    lv_obj_t *go = Ui::button(row, "Go", true, submit, &f);
+    lv_obj_set_width(go, 56);
+  }
+
+  void submitForm(int form) {
+    if (form < 1 || form > nForms_ || store_->forms[form - 1].post) return;
+    const char *names[32];
+    const char *values[32];
+    int n = 0;
+    bool submitUsed = false;
+    for (int i = 0; i < nFields_ && n < 32; ++i) {
+      const FieldInfo &f = store_->fields[i];
+      if (f.form != form) continue;
+      if (f.kind == oslogic::HtmlFieldKind::Submit) {
+        if (submitUsed) continue; // only the first button counts, as if it was pressed
+        submitUsed = true;
+      }
+      names[n] = formStr(f.nameOff);
+      values[n] = (f.kind == oslogic::HtmlFieldKind::Text && f.ta) ? lv_textarea_get_text(f.ta) : formStr(f.valueOff);
+      ++n;
+    }
+    const char *action = formStr(store_->forms[form - 1].actionOff);
+    char base[256], url[256];
+    if (!action[0]) strlcpy(base, cur_, sizeof(base));
+    else if (!resolveUrl(cur_, action, base, sizeof(base))) {
+      Toast::show(ToastKind::Info, "This form can't be sent from here");
+      return;
+    }
+    if (!oslogic::formGetUrl(base, names, values, n, url, sizeof(url))) {
+      Toast::show(ToastKind::Warning, "The search text is too long");
+      return;
+    }
+    deferNavigate(url);
+  }
+
+  // Navigates from a timer: the input or button that asked is deleted by the
+  // new page, which must not happen inside its own event.
+  void deferNavigate(const char *url) {
+    strlcpy(pendingUrl_, url, sizeof(pendingUrl_));
+    if (navTimer_) return;
+    navTimer_ = lv_timer_create(
+        [](lv_timer_t *t) {
+          auto *self = static_cast<BrowserApp *>(t->user_data);
+          self->navTimer_ = nullptr; // a one-shot timer deletes itself
+          char url[256];
+          strlcpy(url, self->pendingUrl_, sizeof(url));
+          self->navigate(url, true);
+        },
+        1, this);
+    if (navTimer_) lv_timer_set_repeat_count(navTimer_, 1);
+  }
+
+  // ------------------------------------------------------------ find in page
+  void startFind() {
+    if (!text_ || !textLen_ || (mode_ != Mode::Html && mode_ != Mode::Text)) {
+      Toast::show(ToastKind::Info, "Open a page to search in it");
+      return;
+    }
+    Ui::prompt("Find in page", findQ_, "Find", [](void *ud, const char *t) { static_cast<BrowserApp *>(ud)->setFind(t); },
+               this);
+  }
+
+  void setFind(const char *q) {
+    while (*q == ' ') ++q;
+    oslogic::sanitizeText(q, findQ_, sizeof(findQ_));
+    size_t l = strlen(findQ_);
+    while (l && findQ_[l - 1] == ' ') findQ_[--l] = 0;
+    if (!l) {
+      closeFind();
+      return;
+    }
+    if (!findBar_) {
+      lv_coord_t w = lv_obj_get_width(root_), h = lv_obj_get_height(root_);
+      findBar_ = Ui::row(root_, 6);
+      lv_obj_set_pos(findBar_, 0, h - kNavH);
+      lv_obj_set_size(findBar_, w, kNavH);
+      lv_obj_add_style(findBar_, Theme::tile(), 0);
+      lv_obj_set_style_pad_hor(findBar_, 10, 0);
+      lv_obj_set_flex_align(findBar_, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+      Ui::iconButton(findBar_, LV_SYMBOL_CLOSE, [](void *ud) { static_cast<BrowserApp *>(ud)->closeFind(); }, this, 40);
+      findLbl_ = Ui::label(findBar_, "", Theme::text());
+      lv_label_set_long_mode(findLbl_, LV_LABEL_LONG_DOT);
+      lv_obj_set_flex_grow(findLbl_, 1);
+      lv_obj_set_width(findLbl_, 10);
+      Ui::iconButton(findBar_, LV_SYMBOL_UP, [](void *ud) { static_cast<BrowserApp *>(ud)->findStep(-1); }, this, 40);
+      Ui::iconButton(findBar_, LV_SYMBOL_DOWN, [](void *ud) { static_cast<BrowserApp *>(ud)->findStep(1); }, this, 40);
+    }
+    lv_obj_clear_flag(findBar_, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(findBar_);
+    findOpen_ = true;
+    findPos_ = (size_t)-1;
+    findStep(1);
+  }
+
+  void clearSel() {
+    if (!selLabel_) return;
+    lv_label_set_text_sel_start(selLabel_, LV_LABEL_TEXT_SELECTION_OFF);
+    lv_label_set_text_sel_end(selLabel_, LV_LABEL_TEXT_SELECTION_OFF);
+    selLabel_ = nullptr;
+  }
+
+  void closeFind() {
+    clearSel();
+    if (findBar_) lv_obj_add_flag(findBar_, LV_OBJ_FLAG_HIDDEN);
+    findOpen_ = false;
+    findPos_ = (size_t)-1;
+  }
+
+  size_t findFrom(size_t from, int dir) const {
+    size_t ql = strlen(findQ_);
+    if (ql == 0 || ql > textLen_) return (size_t)-1;
+    size_t last = textLen_ - ql;
+    if (dir > 0) {
+      for (size_t i = from; i <= last; ++i)
+        if (matchHere(text_ + i, findQ_, ql)) return i;
+    } else {
+      if (from > last) from = last;
+      for (size_t i = from + 1; i-- > 0;)
+        if (matchHere(text_ + i, findQ_, ql)) return i;
+    }
+    return (size_t)-1;
+  }
+
+  void findStep(int dir) {
+    if (!findOpen_ || !text_) return;
+    const size_t none = (size_t)-1;
+    size_t m;
+    if (dir > 0) {
+      m = findFrom(findPos_ == none ? 0 : findPos_ + 1, 1);
+      if (m == none) m = findFrom(0, 1);
+    } else {
+      m = findPos_ == none || findPos_ == 0 ? none : findFrom(findPos_ - 1, -1);
+      if (m == none) m = findFrom(textLen_, -1);
+    }
+    clearSel();
+    if (m == none) {
+      lv_label_set_text_fmt(findLbl_, "\"%s\" not found", findQ_);
+      return;
+    }
+    findPos_ = m;
+    int total = 0, idx = 0;
+    for (size_t i = findFrom(0, 1); i != none && total < 999; i = findFrom(i + 1, 1)) {
+      if (i < m) ++idx;
+      ++total;
+    }
+    lv_label_set_text_fmt(findLbl_, "%d of %d%s", idx + 1, total, total >= 999 ? "+" : "");
+    revealMatch(m);
+  }
+
+  // Renders the page down to the match, selects it in its label and scrolls to it.
+  void revealMatch(size_t m) {
+    while (pos_ <= m && pos_ < textLen_) {
+      size_t before = pos_;
+      renderMore();
+      if (pos_ == before) break;
+    }
+    const Block *b = nullptr;
+    for (int i = nBlocks_; i-- > 0;)
+      if (store_->blocks[i].s <= m && m < store_->blocks[i].e) {
+        b = &store_->blocks[i];
+        break;
+      }
+    if (!b) return; // inside a picture's description or a field
+    lv_obj_t *l = b->obj;
+    size_t ql = strlen(findQ_);
+    int k = 0; // which match of this block it is
+    for (size_t i = b->s; i < m; ++i)
+      if (matchHere(text_ + i, findQ_, ql)) ++k;
+    const char *lt = lv_label_get_text(l);
+    size_t at = (size_t)-1;
+    int seen = 0;
+    for (size_t i = 0; lt[i]; ++i)
+      if (matchHere(lt + i, findQ_, ql) && seen++ == k) {
+        at = i;
+        break;
+      }
+    lv_obj_update_layout(content_);
+    lv_point_t pt = {0, 0};
+    if (at != (size_t)-1) {
+      uint32_t c0 = _lv_txt_encoded_get_char_id(lt, (uint32_t)at);
+      lv_obj_set_style_bg_color(l, Theme::pal().accent, LV_PART_SELECTED);
+      lv_obj_set_style_text_color(l, Theme::pal().ink, LV_PART_SELECTED);
+      lv_label_set_text_sel_start(l, c0);
+      lv_label_set_text_sel_end(l, c0 + (uint32_t)_lv_txt_get_encoded_length(findQ_));
+      selLabel_ = l;
+      lv_label_get_letter_pos(l, c0, &pt);
+    }
+    lv_area_t la, ca;
+    lv_obj_get_coords(l, &la);
+    lv_obj_get_coords(content_, &ca);
+    lv_coord_t y = la.y1 + pt.y - ca.y1 + lv_obj_get_scroll_y(content_) - lv_obj_get_height(content_) / 3;
+    lv_obj_scroll_to_y(content_, y > 0 ? y : 0, LV_ANIM_ON);
   }
 
   void onParaClick(lv_event_t *e) {
@@ -920,7 +1441,7 @@ private:
   void addImageBox(int index) {
     if (index < 1 || index > nImgs_) return;
     WebImg &m = store_->imgs[index - 1];
-    if (m.box) return;
+    if (m.box || m.hidden) return;
     lv_coord_t h = kImgDefaultH;
     if (m.aw > 0 && m.ah > 0) {
       lv_coord_t w = m.aw < contW_ ? m.aw : contW_;
@@ -946,12 +1467,32 @@ private:
     lv_obj_set_style_text_align(lbl, LV_TEXT_ALIGN_CENTER, 0);
     m.box = box;
     m.lbl = lbl;
+    // short click: load / follow the link / view; long press: view (also linked pictures)
     lv_obj_add_event_cb(
         box, [](lv_event_t *e) {
           auto *im = static_cast<WebImg *>(lv_event_get_user_data(e));
           static_cast<BrowserApp *>(im->app)->onImageTap(*im);
         },
-        LV_EVENT_CLICKED, &m);
+        LV_EVENT_SHORT_CLICKED, &m);
+    lv_obj_add_event_cb(
+        box, [](lv_event_t *e) {
+          auto *im = static_cast<WebImg *>(lv_event_get_user_data(e));
+          static_cast<BrowserApp *>(im->app)->onImageHold(*im);
+        },
+        LV_EVENT_LONG_PRESSED, &m);
+    if (m.st == ImgState::Shown && m.px) { // laid out again: the picture is already decoded
+      attachImage(m);
+      return;
+    }
+    if (m.st == ImgState::Queued || m.st == ImgState::Fetching || m.st == ImgState::Decoding) {
+      imageLabel(m, "Loading picture...");
+      updateImageTap(m);
+      return;
+    }
+    if (m.st == ImgState::Failed) {
+      failImage(m, "This picture can't be shown");
+      return;
+    }
     if (!m.srcOff) {
       failImage(m, "Its address is too long");
     } else if (showImages_) {
@@ -972,9 +1513,10 @@ private:
     lv_label_set_text(m.lbl, t);
   }
 
-  // tappable while off (to load it) or when it is a link
+  // tappable while off (to load it), when it is a link, or once shown (to view it)
   void updateImageTap(WebImg &m) {
-    if (m.st == ImgState::Off || m.link > 0) lv_obj_add_flag(m.box, LV_OBJ_FLAG_CLICKABLE);
+    if (!m.box) return;
+    if (m.st == ImgState::Off || m.link > 0 || m.st == ImgState::Shown) lv_obj_add_flag(m.box, LV_OBJ_FLAG_CLICKABLE);
     else lv_obj_clear_flag(m.box, LV_OBJ_FLAG_CLICKABLE);
   }
 
@@ -987,6 +1529,11 @@ private:
       return;
     }
     if (m.link > 0) openLink(m.link);
+    else if (m.st == ImgState::Shown) openViewer((int)(&m - store_->imgs));
+  }
+
+  void onImageHold(WebImg &m) {
+    if (m.st == ImgState::Shown) openViewer((int)(&m - store_->imgs));
   }
 
   void failImage(WebImg &m, const char *reason) {
@@ -1008,7 +1555,8 @@ private:
     if (w < 16 && h < 16) { // spacer or tracking pixel
       heap_caps_free(px);
       m.st = ImgState::Failed;
-      lv_obj_add_flag(m.box, LV_OBJ_FLAG_HIDDEN);
+      m.hidden = true;
+      if (m.box) lv_obj_add_flag(m.box, LV_OBJ_FLAG_HIDDEN);
       return;
     }
     m.px = px;
@@ -1019,15 +1567,198 @@ private:
     m.dsc.data_size = (uint32_t)w * (uint32_t)h * sizeof(lv_color_t);
     m.dsc.data = reinterpret_cast<const uint8_t *>(px);
     imgBytes_ += m.dsc.data_size;
+    m.st = ImgState::Shown;
+    if (m.box) attachImage(m); // not laid out yet after a text size change: shown when it is
+  }
+
+  void attachImage(WebImg &m) {
     lv_obj_clean(m.box);
     m.lbl = nullptr;
-    lv_obj_set_height(m.box, h);
+    lv_obj_set_height(m.box, (lv_coord_t)m.dsc.header.h);
     lv_obj_set_style_pad_all(m.box, 0, 0);
     lv_obj_set_style_bg_opa(m.box, LV_OPA_TRANSP, 0);
     lv_obj_t *img = lv_img_create(m.box);
     lv_img_set_src(img, &m.dsc);
-    m.st = ImgState::Shown;
     updateImageTap(m);
+  }
+
+  // ------------------------------------------------------------ picture viewer
+  // Full screen over the app: the page's copy at once, then a sharper copy
+  // (up to 640x960) downloaded again; Fit / 1x / 2x zoom, drag to pan.
+  bool viewerOpen() const { return viewIdx_ >= 0; }
+
+  void buildViewer() {
+    lv_coord_t w = lv_obj_get_width(root_), h = lv_obj_get_height(root_);
+    viewer_ = lv_obj_create(root_);
+    lv_obj_remove_style_all(viewer_);
+    lv_obj_set_pos(viewer_, 0, 0);
+    lv_obj_set_size(viewer_, w, h);
+    lv_obj_set_style_bg_color(viewer_, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(viewer_, LV_OPA_COVER, 0);
+    lv_obj_clear_flag(viewer_, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(viewer_, LV_OBJ_FLAG_CLICKABLE); // keeps taps off the page underneath
+
+    lv_obj_t *top = Ui::row(viewer_, 6);
+    lv_obj_set_pos(top, 0, 0);
+    lv_obj_set_size(top, w, Ui::kHeaderH);
+    lv_obj_set_style_pad_hor(top, 10, 0);
+    lv_obj_set_flex_align(top, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    viewTitle_ = Ui::label(top, "", Theme::text());
+    lv_label_set_long_mode(viewTitle_, LV_LABEL_LONG_DOT);
+    lv_obj_set_flex_grow(viewTitle_, 1);
+    lv_obj_set_width(viewTitle_, 10);
+    Ui::iconButton(top, LV_SYMBOL_CLOSE, [](void *ud) { static_cast<BrowserApp *>(ud)->closeViewer(true); }, this, 40);
+
+    viewArea_ = lv_obj_create(viewer_);
+    lv_obj_remove_style_all(viewArea_);
+    lv_obj_set_pos(viewArea_, 0, Ui::kHeaderH);
+    lv_obj_set_size(viewArea_, w, h - Ui::kHeaderH - kNavH);
+    lv_obj_set_scroll_dir(viewArea_, LV_DIR_ALL);
+    lv_obj_set_scrollbar_mode(viewArea_, LV_SCROLLBAR_MODE_ACTIVE);
+    viewImg_ = lv_img_create(viewArea_);
+    lv_img_set_size_mode(viewImg_, LV_IMG_SIZE_MODE_REAL); // the object takes the zoomed size, so it scrolls
+    lv_img_set_antialias(viewImg_, true);
+
+    lv_obj_t *bot = Ui::row(viewer_, 6);
+    lv_obj_set_pos(bot, 0, h - kNavH);
+    lv_obj_set_size(bot, w, kNavH);
+    lv_obj_set_style_pad_hor(bot, 10, 0);
+    lv_obj_set_flex_align(bot, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    static const char *const kZoom[3] = {"Fit", "1x", "2x"};
+    for (int i = 0; i < 3; ++i) {
+      zoomCtx_[i] = ZoomCtx{this, i};
+      zoomBtn_[i] = Ui::button(bot, kZoom[i], false,
+                               [](void *ud) {
+                                 auto *z = static_cast<ZoomCtx *>(ud);
+                                 static_cast<BrowserApp *>(z->app)->setViewZoom(z->mode);
+                               },
+                               &zoomCtx_[i]);
+      lv_obj_set_width(zoomBtn_[i], 52);
+    }
+    viewInfo_ = Ui::label(bot, "", Theme::small());
+    lv_label_set_long_mode(viewInfo_, LV_LABEL_LONG_DOT);
+    lv_obj_set_flex_grow(viewInfo_, 1);
+    lv_obj_set_width(viewInfo_, 10);
+    lv_obj_set_style_text_align(viewInfo_, LV_TEXT_ALIGN_RIGHT, 0);
+    lv_obj_add_flag(viewer_, LV_OBJ_FLAG_HIDDEN);
+  }
+
+  const lv_img_dsc_t *viewDsc() const { return viewPx_ ? &viewDsc_ : &store_->imgs[viewIdx_].dsc; }
+
+  void viewStatus(const char *status) {
+    const lv_img_dsc_t *d = viewDsc();
+    if (status && status[0])
+      lv_label_set_text_fmt(viewInfo_, "%dx%d - %s", (int)d->header.w, (int)d->header.h, status);
+    else lv_label_set_text_fmt(viewInfo_, "%dx%d", (int)d->header.w, (int)d->header.h);
+  }
+
+  void openViewer(int idx) {
+    if (!store_ || idx < 0 || idx >= nImgs_) return;
+    WebImg &m = store_->imgs[idx];
+    if (m.st != ImgState::Shown || !m.px) return;
+    closeViewer(false);
+    if (!viewer_) buildViewer();
+    viewIdx_ = idx;
+    lv_label_set_text(viewTitle_, m.alt[0] ? m.alt : "Picture");
+    lv_img_set_src(viewImg_, &m.dsc);
+    lv_obj_clear_flag(viewer_, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(viewer_);
+    setViewZoom(0);
+    // the page's copy is decoded for the column width; fetch it again larger
+    char url[400];
+    if (m.srcOff && SystemState::snapshot().wifiConnected &&
+        resolveUrl(cur_, store_->imgSrc + m.srcOff - 1, url, sizeof(url))) {
+      viewReq_ = NetService::get(url, ParseKind::Raw, kImgFileCap);
+      if (viewReq_) AppManager::trackRequest(viewReq_, this);
+    }
+    viewStatus(viewReq_ ? "loading a sharper copy" : nullptr);
+  }
+
+  void onViewData(const UiEvent &ev) {
+    viewReq_ = 0;
+    if (!viewerOpen()) return;
+    const uint8_t *d = static_cast<const uint8_t *>(ev.payload);
+    if (ev.i0 < 0 || ev.i0 >= 400 || !d || ev.len == 0 || (ev.i1 & NetService::kTruncatedFlag) ||
+        WebImage::unsupportedKind(d, ev.len)) {
+      viewStatus("page copy");
+      return;
+    }
+    AppManager::claimPayload(); // the decoder owns (and frees) the file now
+    const char *why = nullptr;
+    viewJob_ = WebImage::start(static_cast<uint8_t *>(ev.payload), ev.len, kViewMaxW, kViewMaxH, lv_color_black(), &why);
+    if (!viewJob_) {
+      viewStatus(why ? why : "page copy");
+      return;
+    }
+    lv_timer_resume(imgTimer_);
+  }
+
+  void pollViewJob() {
+    if (!viewJob_) return;
+    WebImage::State st = WebImage::state(viewJob_);
+    if (st == WebImage::State::Running) return;
+    if (viewerOpen()) {
+      int w = 0, h = 0;
+      lv_color_t *px = st == WebImage::State::Done ? WebImage::takePixels(viewJob_, w, h) : nullptr;
+      if (px && w > (int)store_->imgs[viewIdx_].dsc.header.w) {
+        viewPx_ = px;
+        viewDsc_ = lv_img_dsc_t{};
+        viewDsc_.header.cf = LV_IMG_CF_TRUE_COLOR;
+        viewDsc_.header.w = (uint32_t)w;
+        viewDsc_.header.h = (uint32_t)h;
+        viewDsc_.data_size = (uint32_t)w * (uint32_t)h * sizeof(lv_color_t);
+        viewDsc_.data = reinterpret_cast<const uint8_t *>(px);
+        lv_img_set_src(viewImg_, &viewDsc_);
+        setViewZoom(viewZoom_);
+        viewStatus(nullptr);
+      } else {
+        if (px) heap_caps_free(px); // no sharper than the page's copy
+        viewStatus(st == WebImage::State::Done ? nullptr : WebImage::error(viewJob_));
+      }
+    }
+    WebImage::release(viewJob_);
+    viewJob_ = nullptr;
+  }
+
+  void setViewZoom(int mode) {
+    if (!viewerOpen()) return;
+    viewZoom_ = mode;
+    const lv_img_dsc_t *d = viewDsc();
+    lv_coord_t aw = lv_obj_get_width(viewArea_), ah = lv_obj_get_height(viewArea_);
+    uint32_t z = LV_IMG_ZOOM_NONE;
+    if (mode == 0) {
+      uint32_t zx = (uint32_t)aw * 256u / d->header.w, zy = (uint32_t)ah * 256u / d->header.h;
+      z = zx < zy ? zx : zy;
+    } else if (mode == 2) {
+      z = 512;
+    }
+    if (z < 16) z = 16;
+    if (z > 1024) z = 1024;
+    lv_img_set_zoom(viewImg_, (uint16_t)z);
+    lv_obj_update_layout(viewArea_);
+    lv_coord_t zw = lv_obj_get_width(viewImg_), zh = lv_obj_get_height(viewImg_);
+    lv_obj_set_pos(viewImg_, zw < aw ? (aw - zw) / 2 : 0, zh < ah ? (ah - zh) / 2 : 0);
+    lv_obj_update_layout(viewArea_);
+    lv_obj_scroll_to(viewArea_, zw > aw ? (zw - aw) / 2 : 0, zh > ah ? (zh - ah) / 2 : 0, LV_ANIM_OFF);
+    for (int i = 0; i < 3; ++i) Ui::styleAsAccent(zoomBtn_[i], i == mode);
+  }
+
+  // resume = page pictures may start loading again (not while the page is being freed)
+  void closeViewer(bool resume) {
+    if (viewReq_) NetService::cancel(viewReq_);
+    viewReq_ = 0;
+    WebImage::release(viewJob_);
+    viewJob_ = nullptr;
+    if (viewImg_) lv_img_set_src(viewImg_, nullptr);
+    if (viewPx_) {
+      lv_img_cache_invalidate_src(&viewDsc_);
+      heap_caps_free(viewPx_);
+      viewPx_ = nullptr;
+    }
+    if (viewer_) lv_obj_add_flag(viewer_, LV_OBJ_FLAG_HIDDEN);
+    bool was = viewIdx_ >= 0;
+    viewIdx_ = -1;
+    if (was && resume) kickImages();
   }
 
   bool imagesWaiting() const {
@@ -1044,7 +1775,8 @@ private:
 
   // Starts the next queued picture's download when nothing else is loading.
   void pumpImages() {
-    if (!store_ || imgReq_ || job_ || req_ || mode_ != Mode::Html) return;
+    // the viewer's sharper copy goes first; page pictures wait while it is open
+    if (!store_ || imgReq_ || job_ || req_ || mode_ != Mode::Html || viewerOpen()) return;
     for (int i = 0; i < nImgs_; ++i) {
       WebImg &m = store_->imgs[i];
       if (m.st != ImgState::Queued) continue;
@@ -1105,6 +1837,7 @@ private:
   }
 
   void onImgTimer() {
+    pollViewJob();
     if (job_) {
       WebImage::State st = WebImage::state(job_);
       if (st == WebImage::State::Running) return;
@@ -1123,7 +1856,7 @@ private:
       imgIdx_ = -1;
     }
     pumpImages();
-    if (!job_ && !imgReq_ && !imagesWaiting()) lv_timer_pause(imgTimer_);
+    if (!job_ && !imgReq_ && !viewJob_ && !imagesWaiting()) lv_timer_pause(imgTimer_);
   }
 
   // ------------------------------------------------------------ JSON view
@@ -1278,6 +2011,14 @@ bool linkSinkAdd(void *ctx, int index, const char *href) {
 
 bool imageSinkAdd(void *ctx, int index, const oslogic::HtmlImage &img) {
   return static_cast<BrowserApp *>(ctx)->onImageAdd(index, img);
+}
+
+bool formSinkForm(void *ctx, int index, const char *action, bool post) {
+  return static_cast<BrowserApp *>(ctx)->onFormAdd(index, action, post);
+}
+
+bool formSinkField(void *ctx, int index, const oslogic::HtmlField &f) {
+  return static_cast<BrowserApp *>(ctx)->onFieldAdd(index, f);
 }
 } // namespace
 
