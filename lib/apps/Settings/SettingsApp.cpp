@@ -1,0 +1,997 @@
+#include "SettingsApp.h"
+
+#include <ctype.h>
+#include <esp_system.h>
+#include <new>
+#include <stdio.h>
+#include <string.h>
+
+#include "AppKit.h"
+#include "AppManager.h"
+#include "AudioService.h"
+#include "ChatService.h"
+#include "Display.h"
+#include "LedService.h"
+#include "MessageStores.h"
+#include "NetService.h"
+#include "Settings.h"
+#include "Shell.h"
+#include "StatusBar.h"
+#include "Storage.h"
+#include "SystemState.h"
+#include "TimeService.h"
+#include "Toast.h"
+#include "Keyboard.h"
+#include "os_logic/misc.h"
+#include "os_logic/timeutil.h"
+
+namespace {
+enum class Page : uint8_t { Main, Wifi, Display, Sound, Security, Time, Led, Profile, Storage, Reset };
+constexpr int kScanMax = 20;
+const uint16_t kAutolock[] = {30, 60, 120, 300, 0};
+constexpr int kAutolockCount = 5;
+
+const char *pageTitle(Page p) {
+  switch (p) {
+  case Page::Wifi: return "Wi-Fi";
+  case Page::Display: return "Display";
+  case Page::Sound: return "Sound";
+  case Page::Security: return "Security";
+  case Page::Time: return "Date & time";
+  case Page::Led: return "LED";
+  case Page::Profile: return "Profile";
+  case Page::Storage: return "Storage";
+  case Page::Reset: return "Reset";
+  default: return "Settings";
+  }
+}
+
+bool fourDigits(const char *s) {
+  if (!s || strlen(s) != 4) return false;
+  for (int i = 0; i < 4; ++i)
+    if (!isdigit((unsigned char)s[i])) return false;
+  return true;
+}
+
+void fmtBytes(uint64_t b, char *out, size_t cap) {
+  if (b >= 1024ull * 1024 * 1024)
+    snprintf(out, cap, "%.2f GB", b / (1024.0 * 1024 * 1024));
+  else if (b >= 1024ull * 1024)
+    snprintf(out, cap, "%.1f MB", b / (1024.0 * 1024));
+  else
+    snprintf(out, cap, "%.0f KB", b / 1024.0);
+}
+
+// Four rising bars, filled up to the signal level.
+lv_obj_t *signalBars(lv_obj_t *parent, int8_t rssi) {
+  int level = rssi >= -55 ? 4 : rssi >= -65 ? 3 : rssi >= -75 ? 2 : 1;
+  lv_obj_t *box = Ui::plain(parent);
+  lv_obj_set_size(box, 22, 16);
+  for (int i = 0; i < 4; ++i) {
+    lv_obj_t *b = lv_obj_create(box);
+    lv_obj_remove_style_all(b);
+    lv_obj_set_size(b, 4, 4 + i * 4);
+    lv_obj_set_style_radius(b, 1, 0);
+    lv_obj_set_style_bg_color(b, i < level ? Theme::pal().accent : Theme::pal().divider, 0);
+    lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+    lv_obj_align(b, LV_ALIGN_BOTTOM_LEFT, i * 6, 0);
+  }
+  return box;
+}
+
+class SettingsApp : public AppBase {
+public:
+  AppId id() const override { return AppId::Settings; }
+  const char *title() const override { return "Settings"; }
+
+  void onCreate(lv_obj_t *root, const Intent &in) override {
+    hdr_ = Ui::header(root, "Settings");
+    body_ = Ui::body(root);
+    page_ = pageFromIntent(in);
+    build();
+  }
+
+  void onIntent(const Intent &in) override {
+    Page p = pageFromIntent(in);
+    if (p != Page::Main) go(p);
+  }
+
+  void onResume() override {
+    if (page_ == Page::Main || page_ == Page::Wifi || page_ == Page::Storage || page_ == Page::Time) go(page_);
+  }
+
+  void onPause() override { flushPending(); }
+
+  void onDestroy() override {
+    lv_async_call_cancel(asyncBuild, this);
+    if (saveTimer_) lv_timer_del(saveTimer_);
+    saveTimer_ = nullptr;
+    flushPending();
+    if (rebootTimer_) lv_timer_del(rebootTimer_);
+    rebootTimer_ = nullptr;
+  }
+
+  bool onBack() override {
+    if (page_ == Page::Main) return false;
+    go(Page::Main);
+    return true;
+  }
+
+  void onEvent(const UiEvent &ev) override {
+    switch (ev.type) {
+    case EventType::WifiScanDone: {
+      const WifiScanEntry *e = static_cast<const WifiScanEntry *>(ev.payload);
+      scanN_ = 0;
+      for (int i = 0; e && i < ev.i0 && scanN_ < kScanMax; ++i) {
+        if (!e[i].ssid[0]) continue;
+        bool dup = false;
+        for (int k = 0; k < scanN_ && !dup; ++k) dup = strcmp(scan_[k].ssid, e[i].ssid) == 0;
+        if (!dup) scan_[scanN_++] = e[i];
+      }
+      scanning_ = false;
+      if (page_ == Page::Wifi) fillScan();
+      break;
+    }
+    case EventType::NetStatus:
+      if (page_ == Page::Wifi) {
+        wifiDetails();
+        fillSaved();
+      } else if (page_ == Page::Main) {
+        go(Page::Main);
+      }
+      break;
+    case EventType::PingDone:
+      if (ev.requestId == pingReq_) showPing(static_cast<const PingResult *>(ev.payload));
+      break;
+    case EventType::TimeSynced:
+      if (page_ == Page::Time) timeText();
+      break;
+    default: break;
+    }
+  }
+
+private:
+  struct Ctx {
+    SettingsApp *self;
+    int idx;
+  };
+
+  static Page pageFromIntent(const Intent &in) {
+    if (intentIs(in, "page") && strcmp(in.str, "wifi") == 0) return Page::Wifi;
+    return Page::Main;
+  }
+
+  // ------------------------------------------------------------ navigation
+  void go(Page p) {
+    page_ = p;
+    lv_async_call_cancel(asyncBuild, this);
+    lv_async_call(asyncBuild, this); // never rebuild under the widget that fired the event
+  }
+  static void asyncBuild(void *ud) { static_cast<SettingsApp *>(ud)->build(); }
+
+  void build() {
+    Keyboard::hide();
+    lv_obj_clean(body_);
+    lv_obj_scroll_to_y(body_, 0, LV_ANIM_OFF);
+    wifiInfo_ = scanList_ = savedList_ = pingInput_ = pingLbl_ = nullptr;
+    timeLbl_ = ntpInput_ = nickInput_ = nullptr;
+    lv_label_set_text(hdr_.title, pageTitle(page_));
+    switch (page_) {
+    case Page::Wifi: buildWifi(); break;
+    case Page::Display: buildDisplay(); break;
+    case Page::Sound: buildSound(); break;
+    case Page::Security: buildSecurity(); break;
+    case Page::Time: buildTime(); break;
+    case Page::Led: buildLed(); break;
+    case Page::Profile: buildProfile(); break;
+    case Page::Storage: buildStorage(); break;
+    case Page::Reset: buildReset(); break;
+    default: buildMain(); break;
+    }
+  }
+
+  void navRow(lv_obj_t *col, const char *title, IconId icon, const char *symbol, const char *sub, Page p) {
+    Ui::RowOpts o;
+    o.icon = icon;
+    o.symbol = symbol;
+    o.subtitle = sub;
+    o.chevron = true;
+    int i = navN_++;
+    navCtx_[i] = {this, (int)p};
+    Ui::listRow(col, title, o,
+                [](void *ud) {
+                  Ctx *c = static_cast<Ctx *>(ud);
+                  c->self->go((Page)c->idx);
+                },
+                &navCtx_[i]);
+  }
+
+  void buildMain() {
+    navN_ = 0;
+    SysSettings s = Settings::get();
+    SystemStateData st = SystemState::snapshot();
+
+    // profile card
+    lv_obj_t *pc = Ui::card(body_);
+    lv_obj_set_flex_flow(pc, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(pc, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(pc, 12, 0);
+    Ui::avatar(pc, s.nick, 1, 48);
+    lv_obj_t *tc = Ui::plain(pc);
+    lv_obj_set_flex_grow(tc, 1);
+    lv_obj_set_height(tc, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(tc, LV_FLEX_FLOW_COLUMN);
+    lv_obj_t *nm = Ui::label(tc, s.nick, Theme::title());
+    lv_label_set_long_mode(nm, LV_LABEL_LONG_DOT);
+    lv_obj_set_width(nm, lv_pct(100));
+    Ui::label(tc, "ObsidianOS on ES3C35P", Theme::small());
+
+    char wifiSub[48];
+    if (!s.wifiOn)
+      strlcpy(wifiSub, "Off", sizeof(wifiSub));
+    else if (st.wifiConnected)
+      snprintf(wifiSub, sizeof(wifiSub), "Connected to %s", st.ssid);
+    else
+      snprintf(wifiSub, sizeof(wifiSub), "%s", st.wifiConnecting ? "Connecting..." : "Not connected");
+    navRow(body_, "Wi-Fi", IconId::Wifi, nullptr, wifiSub, Page::Wifi);
+    navRow(body_, "Display", IconId::Sun, nullptr, Theme::name(s.theme), Page::Display);
+    char vol[24];
+    snprintf(vol, sizeof(vol), "Volume %u%%", (unsigned)s.vol);
+    navRow(body_, "Sound", IconId::Speaker, nullptr, vol, Page::Sound);
+    navRow(body_, "Security", IconId::Lock, nullptr, s.pinOn ? "PIN on" : "No PIN", Page::Security);
+    navRow(body_, "Date & time", IconId::Clock, nullptr, s.tzName, Page::Time);
+    navRow(body_, "LED", IconId::Flashlight, nullptr, s.ledOn ? "On" : "Off", Page::Led);
+    navRow(body_, "Profile", IconId::Person, nullptr, s.nick, Page::Profile);
+    navRow(body_, "Storage", IconId::Files, nullptr, Storage::sdMounted() ? "Internal + SD card" : "Internal",
+           Page::Storage);
+    navRow(body_, "Reset", IconId::Count, LV_SYMBOL_WARNING, "Settings or user data", Page::Reset);
+    Ui::RowOpts o;
+    o.icon = IconId::About;
+    o.subtitle = "Telemetry, diagnostics, gesture guide";
+    o.chevron = true;
+    Ui::listRow(body_, "About & Help", o, [](void *) { AppManager::launch(AppId::About); }, nullptr);
+  }
+
+  // ------------------------------------------------------------ Wi-Fi
+  void buildWifi() {
+    SysSettings s = Settings::get();
+    Ui::toggleRow(body_, "Wi-Fi", s.wifiOn,
+                  [](void *ud, int on) {
+                    SettingsApp *self = static_cast<SettingsApp *>(ud);
+                    Settings::update([on](SysSettings &c) { c.wifiOn = on != 0; });
+                    NetService::setEnabled(on != 0);
+                    if (on) self->startScan();
+                    self->go(Page::Wifi);
+                  },
+                  this);
+    if (!s.wifiOn) {
+      Ui::labelWrap(body_, "Wi-Fi is off. Messages, Mail and calls between ObsidianOS devices still work over ESP-NOW.",
+                    Theme::small());
+      return;
+    }
+    lv_obj_t *info = Ui::card(body_);
+    lv_obj_set_flex_flow(info, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(info, 4, 0);
+    wifiInfo_ = info;
+    wifiDetails();
+
+    lv_obj_t *hr = Ui::row(body_, 8);
+    lv_obj_set_width(hr, lv_pct(100));
+    lv_obj_t *t = Ui::sectionTitle(hr, "Networks");
+    lv_obj_set_flex_grow(t, 1);
+    Ui::button(hr, LV_SYMBOL_REFRESH " Scan", false, [](void *ud) { static_cast<SettingsApp *>(ud)->startScan(); },
+               this);
+    scanList_ = Ui::plain(body_);
+    lv_obj_set_size(scanList_, lv_pct(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(scanList_, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(scanList_, 6, 0);
+    fillScan();
+    if (!scanN_ && !scanning_) startScan();
+
+    Ui::sectionTitle(body_, "Saved networks");
+    savedList_ = Ui::plain(body_);
+    lv_obj_set_size(savedList_, lv_pct(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(savedList_, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(savedList_, 6, 0);
+    fillSaved();
+
+    Ui::sectionTitle(body_, "Ping");
+    lv_obj_t *pr = Ui::row(body_, 8);
+    lv_obj_set_width(pr, lv_pct(100));
+    pingInput_ = Ui::input(pr, "Host or IP, e.g. example.com", Ui::InputKind::Text, 63);
+    lv_obj_set_flex_grow(pingInput_, 1);
+    Ui::onInputDone(pingInput_, [](void *ud) { static_cast<SettingsApp *>(ud)->runPing(); }, this);
+    Ui::button(pr, "Ping", true, [](void *ud) { static_cast<SettingsApp *>(ud)->runPing(); }, this);
+    pingLbl_ = Ui::labelWrap(body_, "", Theme::small());
+  }
+
+  void wifiDetails() {
+    if (!wifiInfo_) return;
+    lv_obj_clean(wifiInfo_);
+    SystemStateData st = SystemState::snapshot();
+    if (!st.wifiConnected) {
+      Ui::label(wifiInfo_, st.wifiConnecting ? "Connecting..." : "Not connected", Theme::text());
+      Ui::labelWrap(wifiInfo_, "Tap a network below to join it.", Theme::small());
+      return;
+    }
+    char buf[24];
+    Kit::kvRow(wifiInfo_, "Network", st.ssid);
+    Kit::kvRow(wifiInfo_, "IP address", st.ip);
+    Kit::kvRow(wifiInfo_, "Gateway", st.gateway);
+    Kit::kvRow(wifiInfo_, "DNS", st.dns);
+    snprintf(buf, sizeof(buf), "%d dBm", st.rssi);
+    Kit::kvRow(wifiInfo_, "Signal", buf);
+    snprintf(buf, sizeof(buf), "%u", (unsigned)st.channel);
+    Kit::kvRow(wifiInfo_, "Channel", buf);
+    lv_obj_t *d = Ui::button(wifiInfo_, "Disconnect", false, [](void *) { NetService::disconnect(); }, nullptr);
+    lv_obj_set_width(d, lv_pct(100));
+  }
+
+  void startScan() {
+    scanning_ = true;
+    NetService::scan();
+    if (scanList_) {
+      lv_obj_clean(scanList_);
+      Ui::label(scanList_, "Scanning...", Theme::muted());
+    }
+  }
+
+  void fillScan() {
+    if (!scanList_) return;
+    lv_obj_clean(scanList_);
+    if (scanning_) {
+      Ui::label(scanList_, "Scanning...", Theme::muted());
+      return;
+    }
+    if (!scanN_) {
+      Ui::label(scanList_, "No networks found. Tap Scan to try again.", Theme::muted());
+      return;
+    }
+    SystemStateData st = SystemState::snapshot();
+    for (int i = 0; i < scanN_; ++i) {
+      char sub[40];
+      bool current = st.wifiConnected && strcmp(st.ssid, scan_[i].ssid) == 0;
+      snprintf(sub, sizeof(sub), "%s%s  \xE2\x80\xA2  ch %u", current ? "Connected  \xE2\x80\xA2  " : "",
+               scan_[i].secured ? "Secured" : "Open", (unsigned)scan_[i].channel);
+      Ui::RowOpts o;
+      o.icon = scan_[i].secured ? IconId::Lock : IconId::Wifi;
+      o.subtitle = sub;
+      o.accentIcon = current;
+      scanCtx_[i] = {this, i};
+      lv_obj_t *r = Ui::listRow(scanList_, scan_[i].ssid, o,
+                                [](void *ud) {
+                                  Ctx *c = static_cast<Ctx *>(ud);
+                                  c->self->joinScanned(c->idx);
+                                },
+                                &scanCtx_[i]);
+      signalBars(r, scan_[i].rssi);
+    }
+  }
+
+  int savedIndex(const char *ssid) {
+    char s[33], p[65];
+    for (int i = 0; i < WifiStore::count(); ++i)
+      if (WifiStore::get(i, s, sizeof(s), p, sizeof(p)) && strcmp(s, ssid) == 0) return i;
+    return -1;
+  }
+
+  void joinScanned(int i) {
+    if (i < 0 || i >= scanN_) return;
+    strlcpy(joinSsid_, scan_[i].ssid, sizeof(joinSsid_));
+    int si = savedIndex(joinSsid_);
+    if (si >= 0) {
+      connectSaved(si);
+      return;
+    }
+    if (!scan_[i].secured) {
+      NetService::connect(joinSsid_, "");
+      Toast::info("Connecting...");
+      return;
+    }
+    char title[64];
+    snprintf(title, sizeof(title), "Password for %s", joinSsid_);
+    Ui::prompt(title, "", "Join",
+               [](void *ud, const char *pass) {
+                 SettingsApp *self = static_cast<SettingsApp *>(ud);
+                 if (!pass || strlen(pass) < 8) {
+                   Toast::warning("WPA passwords have at least 8 characters");
+                   return;
+                 }
+                 NetService::connect(self->joinSsid_, pass);
+                 Toast::info("Connecting...");
+               },
+               this, Ui::InputKind::Password);
+  }
+
+  void connectSaved(int idx) {
+    char s[33], p[65];
+    if (!WifiStore::get(idx, s, sizeof(s), p, sizeof(p))) return;
+    NetService::connect(s, p);
+    Toast::info("Connecting...");
+  }
+
+  void fillSaved() {
+    if (!savedList_) return;
+    lv_obj_clean(savedList_);
+    int n = WifiStore::count();
+    if (!n) {
+      Ui::label(savedList_, "None yet. Networks you join are remembered (up to 5).", Theme::muted());
+      return;
+    }
+    SystemStateData st = SystemState::snapshot();
+    for (int i = 0; i < n && i < WifiStore::kMax; ++i) {
+      char s[33], p[65];
+      if (!WifiStore::get(i, s, sizeof(s), p, sizeof(p))) continue;
+      Ui::RowOpts o;
+      o.symbol = LV_SYMBOL_SAVE;
+      o.subtitle = st.wifiConnected && strcmp(st.ssid, s) == 0 ? "Connected" : (i == 0 ? "Tried first" : "Saved");
+      o.chevron = true;
+      savedCtx_[i] = {this, i};
+      Ui::listRow(savedList_, s, o,
+                  [](void *ud) {
+                    Ctx *c = static_cast<Ctx *>(ud);
+                    c->self->savedMenu(c->idx);
+                  },
+                  &savedCtx_[i]);
+    }
+  }
+
+  void savedMenu(int idx) {
+    savedSel_ = idx;
+    char s[33], p[65];
+    if (!WifiStore::get(idx, s, sizeof(s), p, sizeof(p))) return;
+    static const char *const kItems[] = {"Connect", "Move up (try earlier)", "Forget"};
+    Ui::actionSheet(s, kItems, 3,
+                    [](void *ud, int i) {
+                      SettingsApp *self = static_cast<SettingsApp *>(ud);
+                      if (i == 0) {
+                        self->connectSaved(self->savedSel_);
+                      } else if (i == 1) {
+                        WifiStore::moveUp(self->savedSel_);
+                        self->fillSaved();
+                      } else {
+                        Ui::confirm("Forget network?", "The saved password is deleted.", "Forget",
+                                    [](void *u) {
+                                      SettingsApp *s2 = static_cast<SettingsApp *>(u);
+                                      WifiStore::forget(s2->savedSel_);
+                                      s2->fillSaved();
+                                    },
+                                    self, true);
+                      }
+                    },
+                    this);
+  }
+
+  void runPing() {
+    if (!pingInput_) return;
+    const char *host = lv_textarea_get_text(pingInput_);
+    if (!host || !*host) {
+      Toast::warning("Enter a host name or IP");
+      return;
+    }
+    Keyboard::hide();
+    pingReq_ = ping(host);
+    if (pingLbl_) lv_label_set_text_fmt(pingLbl_, "Pinging %s ...", host);
+  }
+
+  void showPing(const PingResult *r) {
+    pingReq_ = 0;
+    if (!pingLbl_ || !r) return;
+    if (!r->resolved) {
+      lv_label_set_text_fmt(pingLbl_, "Could not resolve %s", r->host);
+      return;
+    }
+    if (!r->received) {
+      lv_label_set_text_fmt(pingLbl_, "%s: %lu sent, no replies", r->host, (unsigned long)r->sent);
+      return;
+    }
+    lv_label_set_text_fmt(pingLbl_, "%s: %lu/%lu replies, %lu%% loss\nmin %lu / avg %lu / max %lu ms", r->host,
+                          (unsigned long)r->received, (unsigned long)r->sent,
+                          (unsigned long)((r->sent - r->received) * 100 / (r->sent ? r->sent : 1)),
+                          (unsigned long)r->minMs, (unsigned long)r->avgMs, (unsigned long)r->maxMs);
+  }
+
+  // ------------------------------------------------------------ Display
+  void buildDisplay() {
+    SysSettings s = Settings::get();
+    Ui::sliderRow(body_, "Brightness", 5, 100, s.bright,
+                  [](void *ud, int v) {
+                    SettingsApp *self = static_cast<SettingsApp *>(ud);
+                    Display::setBacklight((uint8_t)v);
+                    self->pendBright_ = v;
+                    self->saveSoon();
+                  },
+                  this);
+    Ui::sectionTitle(body_, "Auto-lock");
+    int sel = 1;
+    for (int i = 0; i < kAutolockCount; ++i)
+      if (kAutolock[i] == s.autolock) sel = i;
+    lv_obj_t *dd = Ui::dropdown(body_, "30 seconds\n1 minute\n2 minutes\n5 minutes\nNever", sel,
+                                [](void *, int i) {
+                                  if (i < 0 || i >= kAutolockCount) return;
+                                  uint16_t v = kAutolock[i];
+                                  Settings::update([v](SysSettings &c) { c.autolock = v; });
+                                },
+                                nullptr);
+    lv_obj_set_width(dd, lv_pct(100));
+    Ui::sectionTitle(body_, "Theme");
+    static const char *const kThemes[] = {"Obsidian", "Ember", "Light"};
+    lv_obj_t *tb = Ui::tabs(body_, kThemes, 3, s.theme,
+                            [](void *ud, int i) {
+                              Shell::applyTheme((uint8_t)i);
+                              static_cast<SettingsApp *>(ud)->go(Page::Display); // colours baked into widgets
+                            },
+                            this);
+    lv_obj_set_width(tb, lv_pct(100));
+    Ui::toggleRow(body_, "24-hour clock", s.h24,
+                  [](void *, int on) {
+                    Settings::update([on](SysSettings &c) { c.h24 = on != 0; });
+                    StatusBar::refresh();
+                  },
+                  nullptr);
+    Ui::toggleRow(body_, "Fahrenheit (Weather)", s.tempUnit == 1,
+                  [](void *, int on) { Settings::update([on](SysSettings &c) { c.tempUnit = on ? 1 : 0; }); }, nullptr);
+  }
+
+  // ------------------------------------------------------------ Sound
+  void buildSound() {
+    SysSettings s = Settings::get();
+    Ui::sliderRow(body_, "Volume", 0, 100, s.vol,
+                  [](void *ud, int v) {
+                    SettingsApp *self = static_cast<SettingsApp *>(ud);
+                    AudioService::setVolume((uint8_t)v);
+                    self->pendVol_ = v;
+                    self->saveSoon();
+                  },
+                  this);
+    Ui::sliderRow(body_, "Alarm volume", 10, 100, s.alarmvol,
+                  [](void *ud, int v) {
+                    SettingsApp *self = static_cast<SettingsApp *>(ud);
+                    self->pendAlarm_ = v;
+                    self->saveSoon();
+                  },
+                  this);
+    Ui::toggleRow(body_, "Key clicks", s.clicks,
+                  [](void *, int on) { Settings::update([on](SysSettings &c) { c.clicks = on != 0; }); }, nullptr);
+    lv_obj_t *r = Ui::row(body_, 8);
+    lv_obj_set_width(r, lv_pct(100));
+    lv_obj_t *b1 = Ui::button(r, LV_SYMBOL_AUDIO " Test tone", true,
+                              [](void *) { AudioService::playTone(880, 400, 100); }, nullptr);
+    lv_obj_set_flex_grow(b1, 1);
+    lv_obj_t *b2 = Ui::button(r, LV_SYMBOL_BELL " Alarm sound", false,
+                              [](void *) {
+                                AudioService::playTone(988, 250, Settings::get().alarmvol, true);
+                              },
+                              nullptr);
+    lv_obj_set_flex_grow(b2, 1);
+  }
+
+  // ------------------------------------------------------------ Security
+  void buildSecurity() {
+    SysSettings s = Settings::get();
+    lv_obj_t *c = Ui::card(body_);
+    lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN);
+    Ui::label(c, s.pinOn ? "PIN lock is on" : "PIN lock is off", Theme::title());
+    Ui::labelWrap(c,
+                  s.pinOn ? "The lock screen asks for your 4-digit PIN."
+                          : "Anyone can open the lock screen with a swipe. Set a 4-digit PIN to protect it.",
+                  Theme::small());
+    if (s.pinOn) {
+      lv_obj_t *b = Ui::button(body_, "Change PIN", true,
+                               [](void *ud) { static_cast<SettingsApp *>(ud)->askCurrentPin(PinAction::Change); },
+                               this);
+      lv_obj_set_width(b, lv_pct(100));
+      b = Ui::button(body_, "Turn off PIN", false,
+                     [](void *ud) { static_cast<SettingsApp *>(ud)->askCurrentPin(PinAction::Disable); }, this);
+      lv_obj_set_width(b, lv_pct(100));
+    } else {
+      lv_obj_t *b =
+          Ui::button(body_, "Set PIN", true, [](void *ud) { static_cast<SettingsApp *>(ud)->askNewPin(); }, this);
+      lv_obj_set_width(b, lv_pct(100));
+    }
+    lv_obj_t *l = Ui::button(body_, LV_SYMBOL_EYE_CLOSE " Lock now", false, [](void *) { Shell::lockNow(); }, nullptr);
+    lv_obj_set_width(l, lv_pct(100));
+  }
+
+  enum class PinAction : uint8_t { Change, Disable };
+
+  void askCurrentPin(PinAction a) {
+    pinAction_ = a;
+    Ui::prompt("Current PIN", "", "OK",
+               [](void *ud, const char *pin) {
+                 SettingsApp *self = static_cast<SettingsApp *>(ud);
+                 if (!fourDigits(pin) || !Settings::checkPin(pin)) {
+                   Toast::error("Wrong PIN");
+                   return;
+                 }
+                 if (self->pinAction_ == PinAction::Disable) {
+                   Settings::clearPin();
+                   Toast::success("PIN turned off");
+                   self->go(Page::Security);
+                 } else {
+                   self->askNewPin();
+                 }
+               },
+               this, Ui::InputKind::Number);
+  }
+
+  void askNewPin() {
+    Ui::prompt("New PIN (4 digits)", "", "Next",
+               [](void *ud, const char *pin) {
+                 SettingsApp *self = static_cast<SettingsApp *>(ud);
+                 if (!fourDigits(pin)) {
+                   Toast::warning("The PIN must be exactly 4 digits");
+                   return;
+                 }
+                 strlcpy(self->newPin_, pin, sizeof(self->newPin_));
+                 Ui::prompt("Repeat the new PIN", "", "Save",
+                            [](void *u, const char *again) {
+                              SettingsApp *s2 = static_cast<SettingsApp *>(u);
+                              if (!again || strcmp(again, s2->newPin_) != 0) {
+                                Toast::error("The PINs do not match");
+                              } else {
+                                Settings::setPin(s2->newPin_);
+                                Toast::success("PIN saved");
+                              }
+                              memset(s2->newPin_, 0, sizeof(s2->newPin_));
+                              s2->go(Page::Security);
+                            },
+                            self, Ui::InputKind::Number);
+               },
+               this, Ui::InputKind::Number);
+  }
+
+  // ------------------------------------------------------------ Time
+  void buildTime() {
+    SysSettings s = Settings::get();
+    lv_obj_t *c = Ui::card(body_);
+    lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN);
+    timeLbl_ = Ui::labelWrap(c, "");
+    timeText();
+
+    Ui::sectionTitle(body_, "Time zone");
+    char *opts = zoneOpts_;
+    int n = oslogic::posixZoneCount(), sel = 0;
+    size_t used = 0;
+    opts[0] = 0;
+    for (int i = 0; i < n; ++i) {
+      const oslogic::PosixZone &z = oslogic::posixZone(i);
+      if (strcmp(z.name, s.tzName) == 0) sel = i;
+      int w = snprintf(opts + used, sizeof(zoneOpts_) - used, "%s%s", i ? "\n" : "", z.name);
+      if (w < 0 || (size_t)w >= sizeof(zoneOpts_) - used) break;
+      used += (size_t)w;
+    }
+    lv_obj_t *dd = Ui::dropdown(body_, opts, sel,
+                                [](void *ud, int i) {
+                                  if (i < 0 || i >= oslogic::posixZoneCount()) return;
+                                  const oslogic::PosixZone &z = oslogic::posixZone(i);
+                                  Settings::update([&z](SysSettings &c) {
+                                    strlcpy(c.tz, z.posix, sizeof(c.tz));
+                                    strlcpy(c.tzName, z.name, sizeof(c.tzName));
+                                  });
+                                  TimeService::setTimezone(z.posix);
+                                  StatusBar::refresh();
+                                  static_cast<SettingsApp *>(ud)->timeText();
+                                },
+                                this);
+    lv_obj_set_width(dd, lv_pct(100));
+
+    Ui::sectionTitle(body_, "Internet time (NTP)");
+    lv_obj_t *r = Ui::row(body_, 8);
+    lv_obj_set_width(r, lv_pct(100));
+    ntpInput_ = Ui::input(r, "pool.ntp.org", Ui::InputKind::Text, sizeof(s.ntp) - 1);
+    lv_textarea_set_text(ntpInput_, s.ntp);
+    lv_obj_set_flex_grow(ntpInput_, 1);
+    Ui::onInputDone(ntpInput_, [](void *ud) { static_cast<SettingsApp *>(ud)->saveNtp(); }, this);
+    Ui::button(r, "Save", false, [](void *ud) { static_cast<SettingsApp *>(ud)->saveNtp(); }, this);
+    lv_obj_t *sync = Ui::button(body_, LV_SYMBOL_REFRESH " Sync now", true,
+                                [](void *) {
+                                  if (!SystemState::snapshot().wifiConnected) {
+                                    Toast::warning("Connect to Wi-Fi first");
+                                    return;
+                                  }
+                                  NetService::syncTime();
+                                  Toast::info("Syncing the clock...");
+                                },
+                                nullptr);
+    lv_obj_set_width(sync, lv_pct(100));
+
+    Ui::sectionTitle(body_, "Manual");
+    lv_obj_t *man = Ui::button(body_, "Set date & time", false,
+                               [](void *ud) { static_cast<SettingsApp *>(ud)->manualDate(); }, this);
+    lv_obj_set_width(man, lv_pct(100));
+    Ui::labelWrap(body_, "Use this when there is no network. An NTP sync later replaces the manual time.",
+                  Theme::small());
+  }
+
+  void timeText() {
+    if (!timeLbl_) return;
+    struct tm t;
+    TimeService::localNow(t);
+    char clk[16], date[48];
+    TimeService::formatClock(clk, sizeof(clk), Settings::get().h24, t);
+    TimeService::formatDateLong(date, sizeof(date), t);
+    lv_label_set_text_fmt(timeLbl_, "%s\n%s\n%s", clk, date,
+                          TimeService::synced() ? LV_SYMBOL_OK " Synced from the network"
+                                                : (TimeService::valid() ? "Set manually (not synced)" : "Not set"));
+  }
+
+  void saveNtp() {
+    if (!ntpInput_) return;
+    char host[48];
+    strlcpy(host, lv_textarea_get_text(ntpInput_), sizeof(host));
+    if (!host[0]) {
+      Toast::warning("Enter an NTP server");
+      return;
+    }
+    Settings::update([&host](SysSettings &c) { strlcpy(c.ntp, host, sizeof(c.ntp)); });
+    TimeService::setNtpServer(host);
+    Keyboard::hide();
+    Toast::success("NTP server saved");
+  }
+
+  void manualDate() {
+    Kit::pickDate("Date", TimeService::now(),
+                  [](void *ud, time_t d) {
+                    SettingsApp *self = static_cast<SettingsApp *>(ud);
+                    self->manualDay_ = d;
+                    Kit::pickTime("Time", d, Settings::get().h24,
+                                  [](void *u, time_t t) { static_cast<SettingsApp *>(u)->applyManual(t); }, self);
+                  },
+                  this);
+  }
+
+  void applyManual(time_t t) {
+    struct tm lt;
+    TimeService::localFrom(t, lt);
+    if (!TimeService::setManual(lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday, lt.tm_hour, lt.tm_min)) {
+      Toast::error("Could not set the clock");
+      return;
+    }
+    Toast::success("Clock set");
+    StatusBar::refresh();
+    timeText();
+  }
+
+  // ------------------------------------------------------------ LED
+  void buildLed() {
+    SysSettings s = Settings::get();
+    Ui::toggleRow(body_, "Status LED", s.ledOn,
+                  [](void *, int on) {
+                    Settings::update([on](SysSettings &c) { c.ledOn = on != 0; });
+                    LedService::setEnabled(on != 0);
+                  },
+                  nullptr);
+    Ui::sliderRow(body_, "LED brightness", 5, 100, s.ledBr,
+                  [](void *ud, int v) {
+                    SettingsApp *self = static_cast<SettingsApp *>(ud);
+                    LedService::setBrightness((uint8_t)v);
+                    LedService::preview(255, 140, 40);
+                    self->pendLed_ = v;
+                    self->saveSoon();
+                  },
+                  this);
+    Ui::labelWrap(body_,
+                  "The LED shows notifications, charging, calls, alarms and the flashlight. Colour order "
+                  "problems are fixed in About & Help > LED test.",
+                  Theme::small());
+    lv_obj_t *r = Ui::row(body_, 8);
+    lv_obj_set_width(r, lv_pct(100));
+    static const char *const kNames[] = {"Red", "Green", "Blue"};
+    for (int i = 0; i < 3; ++i) {
+      ledCtx_[i] = {this, i};
+      lv_obj_t *b = Ui::button(r, kNames[i], false,
+                               [](void *ud) {
+                                 int k = static_cast<Ctx *>(ud)->idx;
+                                 LedService::preview(k == 0 ? 255 : 0, k == 1 ? 255 : 0, k == 2 ? 255 : 0);
+                               },
+                               &ledCtx_[i]);
+      lv_obj_set_flex_grow(b, 1);
+    }
+  }
+
+  // ------------------------------------------------------------ Profile
+  void buildProfile() {
+    SysSettings s = Settings::get();
+    lv_obj_t *c = Ui::card(body_);
+    lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(c, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    Ui::avatar(c, s.nick, 1, 72);
+    Ui::label(c, s.nick, Theme::title());
+    Ui::sectionTitle(body_, "Nickname");
+    Ui::labelWrap(body_, "Shown to other ObsidianOS devices in Messages, Mail and calls.", Theme::small());
+    lv_obj_t *r = Ui::row(body_, 8);
+    lv_obj_set_width(r, lv_pct(100));
+    nickInput_ = Ui::input(r, "Nickname", Ui::InputKind::Text, sizeof(s.nick) - 1);
+    lv_textarea_set_text(nickInput_, s.nick);
+    lv_obj_set_flex_grow(nickInput_, 1);
+    Ui::onInputDone(nickInput_, [](void *ud) { static_cast<SettingsApp *>(ud)->saveNick(); }, this);
+    Ui::button(r, "Save", true, [](void *ud) { static_cast<SettingsApp *>(ud)->saveNick(); }, this);
+    uint8_t mac[6];
+    ChatService::myMac(mac);
+    char ms[18];
+    macToStr(mac, ms);
+    lv_obj_t *ic = Ui::card(body_);
+    lv_obj_set_flex_flow(ic, LV_FLEX_FLOW_COLUMN);
+    Kit::kvRow(ic, "Device ID", ms);
+  }
+
+  void saveNick() {
+    if (!nickInput_) return;
+    char nick[17];
+    strlcpy(nick, lv_textarea_get_text(nickInput_), sizeof(nick));
+    char clean[17];
+    oslogic::sanitizeText(nick, clean, sizeof(clean));
+    if (!clean[0]) {
+      Toast::warning("The nickname cannot be empty");
+      return;
+    }
+    Settings::update([&clean](SysSettings &c) { strlcpy(c.nick, clean, sizeof(c.nick)); });
+    Toast::success("Nickname saved");
+    go(Page::Profile);
+  }
+
+  // ------------------------------------------------------------ Storage
+  void usageCard(const char *name, const char *root) {
+    FsUsage u = Storage::usage(root);
+    lv_obj_t *c = Ui::card(body_);
+    lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(c, 8, 0);
+    char used[24], total[24];
+    fmtBytes(u.used, used, sizeof(used));
+    fmtBytes(u.total, total, sizeof(total));
+    Ui::label(c, name, Theme::title());
+    lv_obj_t *bar = Ui::progressBar(c, lv_pct(100), 10);
+    lv_bar_set_value(bar, u.total ? (int32_t)(u.used * 100 / u.total) : 0, LV_ANIM_OFF);
+    char line[64];
+    snprintf(line, sizeof(line), "%s of %s used", used, total);
+    Ui::label(c, line, Theme::small());
+  }
+
+  void buildStorage() {
+    usageCard("Internal (LittleFS)", FS_ROOT);
+    if (Storage::sdMounted())
+      usageCard("SD card", SD_ROOT);
+    else
+      Ui::labelWrap(body_, "No SD card. Insert a FAT32 card for music, photos and books.", Theme::small());
+    char cache[24];
+    fmtBytes(Storage::dirSize(FS_ROOT "/cache"), cache, sizeof(cache));
+    lv_obj_t *c = Ui::card(body_);
+    lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN);
+    Kit::kvRow(c, "Offline caches", cache);
+    Ui::labelWrap(c, "Weather, news and web pages saved for offline use. They are downloaded again when needed.",
+                  Theme::small());
+    lv_obj_t *b = Ui::button(body_, LV_SYMBOL_TRASH " Clear caches", true,
+                             [](void *ud) {
+                               Ui::confirm("Clear caches?", "Offline copies are deleted. Your files stay.", "Clear",
+                                           [](void *u) {
+                                             if (Storage::clearCaches())
+                                               Toast::success("Caches cleared");
+                                             else
+                                               Toast::error("Could not clear the caches");
+                                             static_cast<SettingsApp *>(u)->go(Page::Storage);
+                                           },
+                                           ud, true);
+                             },
+                             this);
+    lv_obj_set_width(b, lv_pct(100));
+  }
+
+  // ------------------------------------------------------------ Reset
+  void buildReset() {
+    Ui::labelWrap(body_, "Both actions ask twice and then restart the device.", Theme::small());
+    lv_obj_t *c = Ui::card(body_);
+    lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(c, 8, 0);
+    Ui::label(c, "Reset all settings", Theme::title());
+    Ui::labelWrap(c, "Erases Wi-Fi networks, PIN, theme, time zone and every app preference (NVS). Files stay.",
+                  Theme::small());
+    lv_obj_t *b = Ui::button(c, "Reset settings", false,
+                             [](void *ud) { static_cast<SettingsApp *>(ud)->askReset(false); }, this);
+    lv_obj_set_width(b, lv_pct(100));
+    lv_obj_set_style_text_color(b, Theme::pal().error, 0);
+
+    c = Ui::card(body_);
+    lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(c, 8, 0);
+    Ui::label(c, "Erase user data", Theme::title());
+    Ui::labelWrap(c,
+                  "Deletes notes, messages, mail, contacts, calendar, photos, recordings and other files on the "
+                  "internal storage. The SD card is not touched.",
+                  Theme::small());
+    b = Ui::button(c, "Erase data", false, [](void *ud) { static_cast<SettingsApp *>(ud)->askReset(true); }, this);
+    lv_obj_set_width(b, lv_pct(100));
+    lv_obj_set_style_text_color(b, Theme::pal().error, 0);
+  }
+
+  void askReset(bool data) {
+    resetData_ = data;
+    Ui::confirm(data ? "Erase user data?" : "Reset all settings?",
+                data ? "Your files on the internal storage are deleted. This cannot be undone."
+                     : "Every setting returns to its default. This cannot be undone.",
+                "Continue",
+                [](void *ud) {
+                  Ui::prompt("Type RESET to confirm", "", "Confirm",
+                             [](void *u, const char *t) { static_cast<SettingsApp *>(u)->doReset(t); }, ud);
+                },
+                this, true);
+  }
+
+  void doReset(const char *typed) {
+    if (!typed || strcmp(typed, "RESET") != 0) {
+      Toast::warning("Not confirmed - nothing was changed");
+      return;
+    }
+    bool ok = true;
+    if (resetData_)
+      ok = Storage::eraseUserData();
+    else
+      Settings::eraseAll();
+    if (!ok) {
+      Toast::error("Erase failed");
+      return;
+    }
+    Toast::success("Done. Restarting...");
+    if (!rebootTimer_) {
+      rebootTimer_ = lv_timer_create([](lv_timer_t *) { esp_restart(); }, 1200, nullptr);
+      lv_timer_set_repeat_count(rebootTimer_, 1);
+    }
+  }
+
+  // ------------------------------------------------------------ deferred saves (sliders)
+  void saveSoon() {
+    if (saveTimer_) {
+      lv_timer_reset(saveTimer_);
+      return;
+    }
+    saveTimer_ = lv_timer_create(
+        [](lv_timer_t *t) {
+          SettingsApp *self = static_cast<SettingsApp *>(t->user_data);
+          self->saveTimer_ = nullptr; // repeat count 1: LVGL deletes the timer after this call
+          self->flushPending();
+        },
+        700, this);
+    lv_timer_set_repeat_count(saveTimer_, 1);
+  }
+
+  void flushPending() {
+    if (pendBright_ < 0 && pendVol_ < 0 && pendAlarm_ < 0 && pendLed_ < 0) return;
+    int br = pendBright_, vol = pendVol_, al = pendAlarm_, led = pendLed_;
+    Settings::update([br, vol, al, led](SysSettings &c) {
+      if (br >= 0) c.bright = (uint8_t)br;
+      if (vol >= 0) c.vol = (uint8_t)vol;
+      if (al >= 0) c.alarmvol = (uint8_t)al;
+      if (led >= 0) c.ledBr = (uint8_t)led;
+    });
+    pendBright_ = pendVol_ = pendAlarm_ = pendLed_ = -1;
+  }
+
+  // state
+  Page page_ = Page::Main;
+  Ui::Header hdr_{};
+  lv_obj_t *body_ = nullptr;
+  lv_obj_t *wifiInfo_ = nullptr, *scanList_ = nullptr, *savedList_ = nullptr, *pingInput_ = nullptr,
+           *pingLbl_ = nullptr;
+  lv_obj_t *timeLbl_ = nullptr, *ntpInput_ = nullptr, *nickInput_ = nullptr;
+  WifiScanEntry scan_[kScanMax];
+  int scanN_ = 0;
+  bool scanning_ = false;
+  Ctx scanCtx_[kScanMax];
+  Ctx savedCtx_[WifiStore::kMax];
+  Ctx navCtx_[12];
+  int navN_ = 0;
+  Ctx ledCtx_[3];
+  int savedSel_ = 0;
+  char joinSsid_[33] = {0};
+  uint32_t pingReq_ = 0;
+  PinAction pinAction_ = PinAction::Change;
+  char newPin_[5] = {0};
+  time_t manualDay_ = 0;
+  char zoneOpts_[1536];
+  bool resetData_ = false;
+  lv_timer_t *saveTimer_ = nullptr, *rebootTimer_ = nullptr;
+  int pendBright_ = -1, pendVol_ = -1, pendAlarm_ = -1, pendLed_ = -1;
+};
+} // namespace
+
+AppBase *createSettingsApp() { return new (std::nothrow) SettingsApp(); }
