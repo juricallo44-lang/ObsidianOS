@@ -110,6 +110,7 @@ private:
   lv_obj_t *ePhone_ = nullptr;
   lv_obj_t *eEmail_ = nullptr;
   lv_obj_t *eMac_ = nullptr;
+  lv_obj_t *eSip_ = nullptr;
   lv_obj_t *eNote_ = nullptr;
 
   static void asyncRefresh(void *ud) { static_cast<ContactsApp *>(ud)->refresh(); }
@@ -239,12 +240,17 @@ private:
       if (!a.enabled) lv_obj_add_state(btn, LV_STATE_DISABLED);
     }
     if (!hasMac) Ui::labelWrap(b, "Text and Mail need the contact's Obsidian device MAC.", Theme::small());
+    if (c.sip[0]) {
+      lv_obj_t *ic = Ui::button(b, LV_SYMBOL_CALL " Internet call", false, [](void *ud) { static_cast<ContactsApp *>(ud)->sipCall(); }, this);
+      lv_obj_set_width(ic, lv_pct(100));
+    }
     lv_obj_t *card = Ui::card(b);
     lv_obj_set_height(card, LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(card, 6, 0);
     if (c.phone[0]) Kit::kvRow(card, "Phone", c.phone);
     if (c.email[0]) Kit::kvRow(card, "Email", c.email);
+    if (c.sip[0]) Kit::kvRow(card, "SIP", c.sip);
     if (hasMac) {
       char m[18];
       macToStr(c.mac, m);
@@ -256,7 +262,7 @@ private:
       Ui::label(card, "Note", Theme::small());
       Ui::labelWrap(card, c.note, Theme::text());
     }
-    if (!c.phone[0] && !c.email[0] && !hasMac && !c.note[0]) Ui::label(card, "No details yet.", Theme::muted());
+    if (!c.phone[0] && !c.email[0] && !hasMac && !c.sip[0] && !c.note[0]) Ui::label(card, "No details yet.", Theme::muted());
     Ui::toggleRow(b, "Favourite", c.fav,
                   [](void *ud, int on) {
                     ContactsApp *self = static_cast<ContactsApp *>(ud);
@@ -305,6 +311,12 @@ private:
     } else {
       AppManager::launch(AppId::Phone, makeIntent("dial", c.phone));
     }
+  }
+
+  void sipCall() {
+    Contact c;
+    if (!ContactsStore::byId(detailId_, c) || !c.sip[0]) return;
+    AppManager::launch(AppId::Phone, makeIntent("sip_call", c.sip));
   }
 
   void message() {
@@ -387,7 +399,10 @@ private:
     memset(&edit_, 0, sizeof(edit_));
     if (id && !ContactsStore::byId(id, edit_)) return;
     if (!id) {
-      strlcpy(edit_.phone, phone ? phone : "", sizeof(edit_.phone));
+      // "add" from Phone: a SIP address (internet call) or a phone number
+      if (phone && (strchr(phone, '@') || !strncmp(phone, "sip:", 4)))
+        strlcpy(edit_.sip, !strncmp(phone, "sip:", 4) ? phone + 4 : phone, sizeof(edit_.sip));
+      else strlcpy(edit_.phone, phone ? phone : "", sizeof(edit_.phone));
       edit_.color = (uint8_t)Kit::randBelow(8);
     }
     lv_obj_t *box = Ui::sheet(id ? "Edit contact" : "New contact", 450);
@@ -395,7 +410,7 @@ private:
         box,
         [](lv_event_t *e) {
           ContactsApp *self = static_cast<ContactsApp *>(lv_event_get_user_data(e));
-          self->eName_ = self->ePhone_ = self->eEmail_ = self->eMac_ = self->eNote_ = nullptr;
+          self->eName_ = self->ePhone_ = self->eEmail_ = self->eMac_ = self->eSip_ = self->eNote_ = nullptr;
         },
         LV_EVENT_DELETE, this);
     eName_ = Ui::input(box, "Name", Ui::InputKind::Text, sizeof(Contact::name) - 1);
@@ -411,6 +426,8 @@ private:
       macToStr(edit_.mac, m);
       lv_textarea_set_text(eMac_, m);
     }
+    eSip_ = Ui::input(box, "SIP address (optional) alice@sip.linphone.org", Ui::InputKind::Text, sizeof(Contact::sip) - 1);
+    lv_textarea_set_text(eSip_, edit_.sip);
     eNote_ = Ui::input(box, "Note", Ui::InputKind::Text, sizeof(Contact::note) - 1);
     lv_textarea_set_text(eNote_, edit_.note);
     lv_obj_t *save = Ui::button(box, "Save", true, [](void *ud) { static_cast<ContactsApp *>(ud)->commit(); }, this);
@@ -443,6 +460,15 @@ private:
     } else {
       memset(edit_.mac, 0, 6);
     }
+    char sip[sizeof(edit_.sip)];
+    Kit::firstLine(lv_textarea_get_text(eSip_), sip, sizeof(sip));
+    const char *sp = !strncmp(sip, "sip:", 4) ? sip + 4 : sip;
+    for (const char *p = sp; *p; ++p)
+      if (*p == ' ' || *p == '<' || *p == '>' || *p == '"') {
+        Toast::warning("SIP address looks like alice or alice@sip.linphone.org");
+        return;
+      }
+    strlcpy(edit_.sip, sp, sizeof(edit_.sip));
     Kit::firstLine(lv_textarea_get_text(eNote_), edit_.note, sizeof(edit_.note));
     uint32_t id = edit_.id;
     if (id) ContactsStore::update(edit_);

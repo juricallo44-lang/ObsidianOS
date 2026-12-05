@@ -844,6 +844,21 @@ private:
                   "\xE2\x80\xA2 Put music (WAV), photos and books on a FAT32 SD card in /music, /photos and /books.\n"
                   "\xE2\x80\xA2 Wrong colours or touch? The Screen and Hardware tabs fix both without rebuilding.",
                   Theme::small());
+
+    Ui::sectionTitle(body_, "Internet calls (Linphone)");
+    c = Ui::card(body_);
+    lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN);
+    Ui::labelWrap(c,
+                  "1. Create a free SIP account at subscribe.linphone.org (or in the Linphone app on a phone or "
+                  "computer).\n"
+                  "2. Phone > Internet > " LV_SYMBOL_SETTINGS ": server sip.linphone.org, your username and password, "
+                  "then Save. The status line turns green when registered.\n"
+                  "3. In Linphone on the other side open Settings > Calls and set Media encryption to None "
+                  "(this device speaks plain G.711 audio, not SRTP or ZRTP).\n"
+                  "4. Type a username (alice) or a full address (alice@sip.linphone.org) and tap " LV_SYMBOL_CALL
+                  ". Add SIP addresses to contacts for one-tap calls.\n"
+                  "\xE2\x80\xA2 Needs Wi-Fi. The password stays on this device and is never shown.",
+                  Theme::small());
   }
 
   // ------------------------------------------------------------ timer

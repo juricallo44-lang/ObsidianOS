@@ -402,6 +402,7 @@ void entryToJson(const CallEntry &e, JsonObject o) {
   char hex[13];
   macToHex(e.mac, hex);
   o["m"] = hex;
+  if (e.sip[0]) o["sip"] = e.sip;
   o["ty"] = (uint8_t)e.type;
   o["s"] = e.simulated;
   o["ts"] = (int64_t)e.ts;
@@ -414,6 +415,7 @@ void entryFromJson(JsonObject o, CallEntry &e) {
   strlcpy(e.name, o["nm"] | "", sizeof(e.name));
   const char *hex = o["m"] | "";
   if (!parseMacStr(hex, e.mac)) memset(e.mac, 0, sizeof(e.mac));
+  strlcpy(e.sip, o["sip"] | "", sizeof(e.sip));
   uint8_t ty = o["ty"] | 0;
   e.type = ty > 2 ? CallType::Incoming : (CallType)ty;
   e.simulated = o["s"] | false;

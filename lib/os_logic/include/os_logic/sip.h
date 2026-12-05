@@ -122,6 +122,11 @@ bool parseVia(const char *value, SipVia &out);
 // Turns what a user typed ("alice", "alice@sip.example.org", "sip:alice@x")
 // into a SIP URI, using defaultDomain when no host is given.
 bool sipNormalizeTarget(const char *input, const char *defaultDomain, char *out, size_t cap);
+// Same user and host after normalising both (scheme, port and parameters ignored,
+// case-insensitive): matches a contact's "alice" against "sip:alice@sip.linphone.org".
+bool sipSameAddress(const char *a, const char *b, const char *defaultDomain);
+// "sip:alice@example.org;transport=tcp" -> "alice@example.org" (for display)
+void sipShortAddress(const char *uri, char *out, size_t cap);
 
 // ---- building
 class SipWriter {

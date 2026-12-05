@@ -22,7 +22,9 @@
 #include "Notifications.h"
 #include "Onboarding.h"
 #include "Overlays.h"
+#include "Power.h"
 #include "Settings.h"
+#include "SipService.h"
 #include "Stores.h"
 #include "StatusBar.h"
 #include "StressTest.h"
@@ -32,6 +34,7 @@
 #include "Toast.h"
 #include "VectorIcons.h"
 #include "Widgets.h"
+#include "os_logic/sip.h"
 
 namespace {
 constexpr uint32_t kSplashMs = 600;
@@ -44,6 +47,7 @@ bool s_locked = false;
 bool s_dimmed = false;
 uint32_t s_dimTouch = 0;
 bool s_callBypass = false; // call accepted from the lock screen: relock when it ends
+bool s_sipAwake = false;   // keepAwake held while a SIP call rings or runs
 uint32_t s_lastRefresh = 0;
 
 // ---------------------------------------------------------------- splash (logo from primitives)
@@ -118,14 +122,14 @@ void onUnlocked() {
   Launcher::refresh();
 }
 
-void onCallAccepted() {
+void onCallAccepted(bool sip) {
   if (s_locked) {
     // answer over the lock screen: the call UI shows, navigation stays locked
     s_callBypass = true;
     LockScreen::hide();
     HomeBar::setVisible(false, false);
   }
-  AppManager::launch(AppId::Phone, makeIntent("call"));
+  AppManager::launch(AppId::Phone, makeIntent(sip ? "sip_call" : "call"));
 }
 
 void endCallBypass() {
@@ -186,6 +190,51 @@ void notifyMissedCall(const uint8_t *mac) {
   e.type = CallType::Missed;
   e.ts = TimeService::now();
   CallLog::add(e);
+}
+
+// ---------------------------------------------------------------- internet (SIP) calls
+// contact name > caller's display name > user@host
+void sipPeerLabel(const char *uri, const char *peerName, char *out, size_t cap) {
+  Contact c;
+  if (ContactsStore::findBySip(uri, c)) strlcpy(out, c.name, cap);
+  else if (peerName && peerName[0]) strlcpy(out, peerName, cap);
+  else oslogic::sipShortAddress(uri, out, cap);
+}
+
+void sipAwake(bool on) {
+  if (on == s_sipAwake) return;
+  s_sipAwake = on;
+  Power::keepAwake(on); // auto-lock never cuts a call
+}
+
+void sipIncoming(const SipService::CallInfo *ci) {
+  if (!ci) return;
+  char name[48], addr[64];
+  sipPeerLabel(ci->peerUri, ci->peerName, name, sizeof(name));
+  oslogic::sipShortAddress(ci->peerUri, addr, sizeof(addr));
+  Shell::wake();
+  Overlays::showIncomingSip(name, addr);
+}
+
+// Every SIP call is logged here (the Phone app may not be open).
+void sipEnded(const SipService::CallEnd *e) {
+  Overlays::hideSipCall();
+  sipAwake(false);
+  StatusBar::refresh();
+  if (!e) return;
+  CallEntry c{};
+  sipPeerLabel(e->peerUri, e->peerName, c.name, sizeof(c.name));
+  oslogic::sipShortAddress(e->peerUri, c.sip, sizeof(c.sip));
+  c.type = !e->incoming ? CallType::Outgoing : (e->answered ? CallType::Incoming : CallType::Missed);
+  c.ts = TimeService::now();
+  c.durationSec = e->durationSec;
+  CallLog::add(c);
+  if (e->missed) {
+    SystemState::update([](SystemStateData &d) { ++d.missedCalls; });
+    NotificationCenter::post("Phone", "Missed internet call", c.name);
+  } else if (!e->answered && e->reason[0] && AppManager::currentId() != AppId::Phone && !e->incoming) {
+    Toast::info(e->reason); // the Phone call screen shows it otherwise
+  }
 }
 
 // ---------------------------------------------------------------- event routing
@@ -253,7 +302,7 @@ void handle(UiEvent &ev) {
     EventBus::release(ev);
     return;
   case EventType::AutolockLock:
-    if (!Overlays::active() && ChatService::callState() == ChatService::CallState::Idle) {
+    if (!Overlays::active() && ChatService::callState() == ChatService::CallState::Idle && !SipService::busy()) {
       if (!Onboarding::active()) Shell::lockNow();
       Shell::sleepScreen();
     }
@@ -273,6 +322,22 @@ void handle(UiEvent &ev) {
       notifyMissedCall(static_cast<const uint8_t *>(ev.payload));
     }
     Overlays::hideCall();
+    if (s_callBypass) {
+      AppManager::dispatch(ev); // let Phone close its call view first
+      endCallBypass();
+      return;
+    }
+    break;
+  case EventType::SipIncoming:
+    sipIncoming(static_cast<const SipService::CallInfo *>(ev.payload));
+    EventBus::release(ev);
+    return;
+  case EventType::SipCallState:
+    sipAwake(ev.i0 != (int32_t)SipService::CallState::Idle);
+    StatusBar::refresh();
+    break;
+  case EventType::SipCallEnded:
+    sipEnded(static_cast<const SipService::CallEnd *>(ev.payload));
     if (s_callBypass) {
       AppManager::dispatch(ev); // let Phone close its call view first
       endCallBypass();

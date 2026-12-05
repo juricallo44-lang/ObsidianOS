@@ -624,6 +624,24 @@ static void test_resample_down() {
   TEST_ASSERT_TRUE(toneAmplitude(o + 80, 640, 1000, 8000) < 300);
 }
 
+static void test_sip_same_address() {
+  const char *dom = "sip.linphone.org";
+  TEST_ASSERT_TRUE(sipSameAddress("alice", "sip:alice@sip.linphone.org", dom));
+  TEST_ASSERT_TRUE(sipSameAddress("Alice@SIP.linphone.org", "sip:alice@sip.linphone.org:5060;transport=tcp", dom));
+  TEST_ASSERT_TRUE(sipSameAddress("sips:bob@example.org", "bob@example.org", dom));
+  TEST_ASSERT_FALSE(sipSameAddress("alice", "sip:alice@example.org", dom));
+  TEST_ASSERT_FALSE(sipSameAddress("alice", "sip:alicia@sip.linphone.org", dom));
+  TEST_ASSERT_FALSE(sipSameAddress("", "sip:alice@sip.linphone.org", dom));
+  TEST_ASSERT_FALSE(sipSameAddress("alice", "sip:alice@sip.linphone.org", ""));
+  char out[64];
+  sipShortAddress("sip:alice@sip.linphone.org;transport=tls", out, sizeof(out));
+  TEST_ASSERT_EQUAL_STRING("alice@sip.linphone.org", out);
+  sipShortAddress("not a uri", out, sizeof(out));
+  TEST_ASSERT_EQUAL_STRING("not a uri", out);
+  sipShortAddress("sip:alice@sip.linphone.org", out, 8);
+  TEST_ASSERT_EQUAL_STRING("alice@s", out);
+}
+
 void runVoipTests() {
   RUN_TEST(test_md5_vectors);
   RUN_TEST(test_digest_rfc2617);
@@ -631,6 +649,7 @@ void runVoipTests() {
   RUN_TEST(test_sip_parse_response);
   RUN_TEST(test_sip_build_and_frame);
   RUN_TEST(test_sip_uri_and_targets);
+  RUN_TEST(test_sip_same_address);
   RUN_TEST(test_sdp_parse_offer);
   RUN_TEST(test_sdp_build_roundtrip);
   RUN_TEST(test_rtp_header);

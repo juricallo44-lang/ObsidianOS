@@ -9,9 +9,11 @@
 #include <string.h>
 #include <strings.h>
 
+#include "SipService.h"
 #include "Storage.h"
 #include "SystemState.h"
 #include "os_logic/misc.h"
+#include "os_logic/sip.h"
 
 // ------------------------------------------------------------------ mac helpers
 void macToHex(const uint8_t mac[6], char out[13]) {
@@ -645,6 +647,7 @@ void saveContacts() {
     o["email"] = c.email;
     o["note"] = c.note;
     macToJson(o, "mac", c.mac);
+    if (c.sip[0]) o["sip"] = c.sip;
     o["fav"] = c.fav;
     o["color"] = c.color;
   }
@@ -695,6 +698,7 @@ void begin() {
       strlcpy(c.email, o["email"] | "", sizeof(c.email));
       strlcpy(c.note, o["note"] | "", sizeof(c.note));
       macFromJson(o["mac"], c.mac);
+      strlcpy(c.sip, o["sip"] | "", sizeof(c.sip));
       c.fav = o["fav"] | false;
       c.color = o["color"] | 0;
       if (c.id >= s_contactNextId) s_contactNextId = c.id + 1;
@@ -774,6 +778,18 @@ bool findByMac(const uint8_t mac[6], Contact &out) {
   FsLock l;
   for (int i = 0; i < s_contactCount; ++i)
     if (!memcmp(s_contacts[i].mac, mac, 6)) {
+      out = s_contacts[i];
+      return true;
+    }
+  return false;
+}
+
+bool findBySip(const char *uri, Contact &out) {
+  if (!uri || !uri[0]) return false;
+  SipService::Account a = SipService::account();
+  FsLock l;
+  for (int i = 0; i < s_contactCount; ++i)
+    if (s_contacts[i].sip[0] && oslogic::sipSameAddress(s_contacts[i].sip, uri, a.server)) {
       out = s_contacts[i];
       return true;
     }

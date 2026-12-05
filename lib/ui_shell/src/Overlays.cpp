@@ -11,6 +11,7 @@
 #include "MessageStores.h"
 #include "Power.h"
 #include "Settings.h"
+#include "SipService.h"
 #include "Stores.h"
 #include "Theme.h"
 #include "TimeService.h"
@@ -19,13 +20,13 @@
 #include "Widgets.h"
 
 namespace {
-enum class Kind : uint8_t { None, Alarm, Timer, Call };
+enum class Kind : uint8_t { None, Alarm, Timer, Call, SipCall };
 Kind s_kind = Kind::None;
 lv_obj_t *s_root = nullptr;
 lv_obj_t *s_clock = nullptr;
 lv_timer_t *s_tick = nullptr;
 int s_alarmIdx = -1;
-void (*s_onAccepted)() = nullptr;
+void (*s_onAccepted)(bool sip) = nullptr;
 
 void stopFeedback() {
   AudioService::stop();
@@ -179,7 +180,7 @@ void acceptCb(lv_event_t *) {
   stopFeedback();
   ChatService::accept();
   close();
-  if (s_onAccepted) s_onAccepted();
+  if (s_onAccepted) s_onAccepted(false);
 }
 
 void declineCb(lv_event_t *) {
@@ -187,12 +188,35 @@ void declineCb(lv_event_t *) {
   ChatService::decline();
   close();
 }
+
+void sipAcceptCb(lv_event_t *) {
+  stopFeedback();
+  SipService::answer();
+  close();
+  if (s_onAccepted) s_onAccepted(true);
+}
+
+void sipDeclineCb(lv_event_t *) {
+  stopFeedback();
+  SipService::decline();
+  close();
+}
+
+void callButtons(lv_event_cb_t decline, lv_event_cb_t accept) {
+  lv_obj_t *dc = bigButton(s_root, LV_SYMBOL_CLOSE " Decline", false, decline);
+  lv_obj_set_style_bg_color(dc, Theme::pal().error, 0);
+  lv_obj_set_style_text_color(dc, lv_color_white(), 0);
+  lv_obj_align(dc, LV_ALIGN_BOTTOM_LEFT, 16, -40);
+  lv_obj_t *ac = bigButton(s_root, LV_SYMBOL_CALL " Accept", true, accept);
+  lv_obj_set_style_bg_color(ac, Theme::pal().success, 0);
+  lv_obj_align(ac, LV_ALIGN_BOTTOM_RIGHT, -16, -40);
+}
 } // namespace
 
 namespace Overlays {
 
 void showAlarm(int alarmIdx, const char *label) {
-  if (s_kind == Kind::Call) return; // an active call wins; the daemon keeps the tone looping
+  if (s_kind == Kind::Call || s_kind == Kind::SipCall) return; // an active call wins; the daemon keeps the tone looping
   s_alarmIdx = alarmIdx;
   frame(IconId::Clock, label && label[0] ? label : "Alarm", "Alarm", true);
   s_kind = Kind::Alarm;
@@ -203,7 +227,7 @@ void showAlarm(int alarmIdx, const char *label) {
 }
 
 void showTimerDone() {
-  if (s_kind == Kind::Call || s_kind == Kind::Alarm) return;
+  if (s_kind == Kind::Call || s_kind == Kind::SipCall || s_kind == Kind::Alarm) return;
   frame(IconId::Clock, "Time's up", "Countdown finished", true);
   s_kind = Kind::Timer;
   lv_obj_t *rs = bigButton(s_root, LV_SYMBOL_REFRESH " Again", false, timerRestartCb);
@@ -223,13 +247,25 @@ void showIncomingCall(const uint8_t mac[6], const char *nick) {
   s_kind = Kind::Call;
   AudioService::loopSequence(SoundId::Ringtone);
   LedService::set(LedService::Layer::Call, LedService::Effect::Pulse, 40, 220, 120, 800);
-  lv_obj_t *dc = bigButton(s_root, LV_SYMBOL_CLOSE " Decline", false, declineCb);
-  lv_obj_set_style_bg_color(dc, Theme::pal().error, 0);
-  lv_obj_set_style_text_color(dc, lv_color_white(), 0);
-  lv_obj_align(dc, LV_ALIGN_BOTTOM_LEFT, 16, -40);
-  lv_obj_t *ac = bigButton(s_root, LV_SYMBOL_CALL " Accept", true, acceptCb);
-  lv_obj_set_style_bg_color(ac, Theme::pal().success, 0);
-  lv_obj_align(ac, LV_ALIGN_BOTTOM_RIGHT, -16, -40);
+  callButtons(declineCb, acceptCb);
+}
+
+void showIncomingSip(const char *name, const char *address) {
+  if (s_kind == Kind::Alarm) stopFeedback();
+  frame(IconId::Phone, name && name[0] ? name : "Unknown caller", "Internet call", false);
+  s_kind = Kind::SipCall;
+  if (address && address[0] && strcmp(address, name ? name : "")) {
+    lv_obj_t *a = lv_label_create(s_root);
+    lv_obj_add_style(a, Theme::small(), 0);
+    lv_label_set_long_mode(a, LV_LABEL_LONG_DOT);
+    lv_obj_set_width(a, 290);
+    lv_obj_set_style_text_align(a, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_text(a, address);
+    lv_obj_align(a, LV_ALIGN_TOP_MID, 0, 374);
+  }
+  AudioService::loopSequence(SoundId::Ringtone);
+  LedService::set(LedService::Layer::Call, LedService::Effect::Pulse, 40, 220, 120, 800);
+  callButtons(sipDeclineCb, sipAcceptCb);
 }
 
 void hideCall() {
@@ -238,8 +274,14 @@ void hideCall() {
   close();
 }
 
+void hideSipCall() {
+  if (s_kind != Kind::SipCall) return;
+  stopFeedback();
+  close();
+}
+
 bool active() { return s_kind != Kind::None; }
 
-void setOnCallAccepted(void (*cb)()) { s_onAccepted = cb; }
+void setOnCallAccepted(void (*cb)(bool sip)) { s_onAccepted = cb; }
 
 } // namespace Overlays

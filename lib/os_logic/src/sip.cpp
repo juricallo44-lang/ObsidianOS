@@ -673,6 +673,27 @@ bool sipNormalizeTarget(const char *input, const char *defaultDomain, char *out,
   return w > 0 && (size_t)w < cap;
 }
 
+bool sipSameAddress(const char *a, const char *b, const char *defaultDomain) {
+  char na[160], nb[160];
+  if (!a || !b || !sipNormalizeTarget(a, defaultDomain, na, sizeof(na)) ||
+      !sipNormalizeTarget(b, defaultDomain, nb, sizeof(nb)))
+    return false;
+  SipUri ua, ub;
+  if (!parseSipUri(na, ua) || !parseSipUri(nb, ub)) return false;
+  return ua.user[0] && !strcasecmp(ua.user, ub.user) && !strcasecmp(ua.host, ub.host);
+}
+
+void sipShortAddress(const char *uri, char *out, size_t cap) {
+  if (!cap) return;
+  SipUri u;
+  if (uri && parseSipUri(uri, u)) {
+    if (u.user[0]) snprintf(out, cap, "%s@%s", u.user, u.host);
+    else snprintf(out, cap, "%s", u.host);
+    return;
+  }
+  snprintf(out, cap, "%s", uri ? uri : "");
+}
+
 // ================================================================ building
 SipWriter::SipWriter(char *buf, size_t cap) : buf_(buf), cap_(cap) {
   if (cap_) buf_[0] = 0;

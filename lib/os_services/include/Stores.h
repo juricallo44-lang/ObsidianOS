@@ -73,6 +73,7 @@ struct CallEntry {
   char number[24];  // dialled number ("" for intercom peers)
   char name[40];    // contact / peer name at the time of the call
   uint8_t mac[6];   // intercom peer (all zero = none)
+  char sip[64];     // internet (SIP) call: peer address user@host ("" = not a SIP call)
   CallType type;
   bool simulated;   // no real audio path (no cellular modem)
   time_t ts;

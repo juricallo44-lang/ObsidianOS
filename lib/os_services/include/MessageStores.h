@@ -81,6 +81,7 @@ struct Contact {
   char email[48];
   char note[64];
   uint8_t mac[6];   // linked Obsidian peer (all zero = none)
+  char sip[64];     // SIP address for internet calls ("alice" or "alice@sip.example.org"; "" = none)
   bool fav;
   uint8_t color;    // avatar palette index
 };
@@ -96,5 +97,6 @@ bool update(const Contact &c);
 bool remove(uint32_t id);
 bool findByPhone(const char *phone, Contact &out);
 bool findByMac(const uint8_t mac[6], Contact &out);
+bool findBySip(const char *uri, Contact &out); // same user@host as the contact's SIP address
 void displayNameForNumber(const char *number, char *out, size_t cap);
 } // namespace ContactsStore
