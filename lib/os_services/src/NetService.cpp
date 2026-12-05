@@ -362,13 +362,18 @@ void doGet(const NetRequest &r) {
   cfg.max_redirection_count = 5;
   cfg.buffer_size = 2048;
   cfg.buffer_size_tx = 1024;
-  cfg.user_agent = "ObsidianOS/1.0 (ESP32-S3)";
+  // "Mobile" gets the phone layout from sites that check for it, without
+  // claiming to be a full browser (which tends to bring script-only pages)
+  cfg.user_agent = "Mozilla/5.0 (Linux; ESP32-S3) ObsidianOS/1.0 Mobile";
   esp_http_client_handle_t c = esp_http_client_init(&cfg);
   int32_t status = NetService::kErrConnect;
   size_t got = 0;
   bool truncated = false;
   if (c) {
     esp_http_client_set_header(c, "Accept-Encoding", "identity");
+    // no WebP/AVIF: image CDNs choose the format from Accept, and only JPEG/PNG can be shown
+    esp_http_client_set_header(c, "Accept",
+                               "text/html,application/xhtml+xml,application/json;q=0.9,image/png,image/jpeg;q=0.8,*/*;q=0.5");
     for (int redirects = 0; redirects <= 5; ++redirects) {
       esp_err_t err = esp_http_client_open(c, 0);
       if (err != ESP_OK) {
