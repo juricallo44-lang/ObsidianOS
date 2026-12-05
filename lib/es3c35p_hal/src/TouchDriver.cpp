@@ -1,6 +1,7 @@
 #include "TouchDriver.h"
 
 #include <Arduino.h>
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -28,6 +29,9 @@ uint8_t s_preferred = 0;
 bool s_settled = false; // every map failed twice: keep the preferred one
 bool s_present = false;
 bool s_swap = TOUCH_SWAP_XY, s_invX = TOUCH_INVERT_X, s_invY = TOUCH_INVERT_Y;
+bool s_hasCal = false;
+bool s_calOn = true;
+float s_cal[6] = {1, 0, 0, 0, 1, 0};
 int s_invalidRun = 0;
 bool s_validated = false;
 bool s_mapChanged = false;
@@ -58,6 +62,12 @@ void transform(TouchPoint &p) {
   }
   if (s_invX) x = LCD_WIDTH - 1 - x;
   if (s_invY) y = LCD_HEIGHT - 1 - y;
+  if (s_hasCal && s_calOn) {
+    float fx = s_cal[0] * x + s_cal[1] * y + s_cal[2];
+    float fy = s_cal[3] * x + s_cal[4] * y + s_cal[5];
+    x = (int)lrintf(fx);
+    y = (int)lrintf(fy);
+  }
   if (x < 0) x = 0;
   if (y < 0) y = 0;
   if (x >= LCD_WIDTH) x = LCD_WIDTH - 1;
@@ -215,6 +225,18 @@ void getTransform(bool &swapXY, bool &invertX, bool &invertY) {
   invertX = s_invX;
   invertY = s_invY;
 }
+
+void setCalibration(const float *m6) {
+  s_hasCal = m6 != nullptr;
+  if (m6) memcpy(s_cal, m6, sizeof(s_cal));
+}
+
+bool getCalibration(float *m6) {
+  if (s_hasCal) memcpy(m6, s_cal, sizeof(s_cal));
+  return s_hasCal;
+}
+
+void setCalibrationEnabled(bool on) { s_calOn = on; }
 
 bool intAsserted() { return digitalRead(TOUCH_INT) == LOW; }
 

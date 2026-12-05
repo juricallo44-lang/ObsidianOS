@@ -8,6 +8,7 @@
 #include "os_logic/eq.h"
 #include "os_logic/mp3meta.h"
 #include "os_logic/playqueue.h"
+#include "os_logic/touchcal.h"
 
 using namespace oslogic;
 
@@ -366,6 +367,71 @@ void test_queue_shuffle_and_remap() {
   TEST_ASSERT_EQUAL_INT(-1, q.pos());
 }
 
+void test_touchcal_fit() {
+  // targets used by the calibration screen on a 320 x 480 panel
+  const float tx[5] = {32, 288, 288, 32, 160}, ty[5] = {32, 32, 448, 448, 240};
+  // panel that reads 12 px right, 8 px low, 5% too wide and slightly rotated
+  float rx[5], ry[5];
+  for (int i = 0; i < 5; ++i) {
+    rx[i] = tx[i] * 1.05f + ty[i] * 0.02f + 12.0f;
+    ry[i] = tx[i] * -0.015f + ty[i] * 0.97f + 8.0f;
+  }
+  TouchCal c;
+  TEST_ASSERT_TRUE(touchCalFit(rx, ry, tx, ty, 5, c));
+  float mx, me;
+  touchCalError(c, rx, ry, tx, ty, 5, mx, me);
+  TEST_ASSERT_TRUE(mx < 0.05f);
+  for (int i = 0; i < 5; ++i) {
+    float x, y;
+    touchCalApply(c, rx[i], ry[i], x, y);
+    TEST_ASSERT_FLOAT_WITHIN(0.05f, tx[i], x);
+    TEST_ASSERT_FLOAT_WITHIN(0.05f, ty[i], y);
+  }
+  TEST_ASSERT_TRUE(touchCalPlausible(c, 320, 480));
+  TEST_ASSERT_FALSE(touchCalIsIdentity(c));
+
+  // noisy taps: still a close fit, error reported
+  const float nx[5] = {1.5f, -2.0f, 0.5f, 2.0f, -1.0f}, ny[5] = {-1.0f, 2.5f, -2.0f, 1.0f, 0.5f};
+  for (int i = 0; i < 5; ++i) {
+    rx[i] = tx[i] + nx[i];
+    ry[i] = ty[i] + ny[i];
+  }
+  TEST_ASSERT_TRUE(touchCalFit(rx, ry, tx, ty, 5, c));
+  touchCalError(c, rx, ry, tx, ty, 5, mx, me);
+  TEST_ASSERT_TRUE(mx > 0.1f && mx < 4.0f);
+  TEST_ASSERT_TRUE(me <= mx);
+  TEST_ASSERT_FLOAT_WITHIN(0.03f, 1.0f, c.a);
+  TEST_ASSERT_FLOAT_WITHIN(0.03f, 1.0f, c.e);
+
+  TouchCal id = touchCalIdentity();
+  TEST_ASSERT_TRUE(touchCalIsIdentity(id));
+  TEST_ASSERT_TRUE(touchCalPlausible(id, 320, 480));
+}
+
+void test_touchcal_rejects() {
+  // all taps on one line: no unique fit
+  const float rx[4] = {10, 20, 30, 40}, ry[4] = {10, 20, 30, 40};
+  const float tx[4] = {32, 100, 200, 288}, ty[4] = {32, 100, 300, 448};
+  TouchCal c;
+  TEST_ASSERT_FALSE(touchCalFit(rx, ry, tx, ty, 4, c));
+  TEST_ASSERT_FALSE(touchCalFit(rx, ry, tx, ty, 2, c));
+  // every tap in the same spot -> degenerate
+  const float sx[5] = {100, 100, 100, 100, 100}, sy[5] = {50, 50, 50, 50, 50};
+  const float t5x[5] = {32, 288, 288, 32, 160}, t5y[5] = {32, 32, 448, 448, 240};
+  TEST_ASSERT_FALSE(touchCalFit(sx, sy, t5x, t5y, 5, c));
+  // implausible results
+  TouchCal big{3.0f, 0, 0, 0, 1, 0};
+  TEST_ASSERT_FALSE(touchCalPlausible(big, 320, 480));
+  TouchCal skew{1.0f, 0.5f, 0, 0, 1, 0};
+  TEST_ASSERT_FALSE(touchCalPlausible(skew, 320, 480));
+  TouchCal off{1.0f, 0, 200, 0, 1, 0};
+  TEST_ASSERT_FALSE(touchCalPlausible(off, 320, 480));
+  TouchCal mirrored{-1.0f, 0, 319, 0, 1, 0};
+  TEST_ASSERT_FALSE(touchCalPlausible(mirrored, 320, 480));
+  TouchCal nan{NAN, 0, 0, 0, 1, 0};
+  TEST_ASSERT_FALSE(touchCalPlausible(nan, 320, 480));
+}
+
 void runMediaTests() {
   RUN_TEST(test_eq_peaking_and_shelves);
   RUN_TEST(test_eq_presets_and_config);
@@ -376,4 +442,6 @@ void runMediaTests() {
   RUN_TEST(test_queue_basic_and_repeat);
   RUN_TEST(test_queue_edit);
   RUN_TEST(test_queue_shuffle_and_remap);
+  RUN_TEST(test_touchcal_fit);
+  RUN_TEST(test_touchcal_rejects);
 }

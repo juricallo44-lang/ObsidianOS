@@ -28,6 +28,7 @@
 #include "SdCard.h"
 #include "Settings.h"
 #include "SystemState.h"
+#include "Settings/TouchCalScreen.h"
 #include "Toast.h"
 #include "TouchDriver.h"
 #include "board_pins.h"
@@ -418,6 +419,10 @@ private:
     if (which == 1) ix = !ix;
     if (which == 2) iy = !iy;
     TouchDriver::setTransform(sw, ix, iy);
+    if (TouchCalScreen::calibrated()) {
+      TouchCalScreen::reset(); // it was measured for the old orientation
+      Toast::show(ToastKind::Info, "Touch calibration reset for the new orientation");
+    }
     Settings::update([sw, ix, iy](SysSettings &s) {
       s.tswap = sw;
       s.tinvx = ix;

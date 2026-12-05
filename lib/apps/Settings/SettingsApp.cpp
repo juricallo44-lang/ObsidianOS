@@ -21,6 +21,7 @@
 #include "SystemState.h"
 #include "TimeService.h"
 #include "Toast.h"
+#include "TouchCalScreen.h"
 #include "Keyboard.h"
 #include "os_logic/misc.h"
 #include "os_logic/timeutil.h"
@@ -100,9 +101,13 @@ public:
     if (page_ == Page::Main || page_ == Page::Wifi || page_ == Page::Storage || page_ == Page::Time) go(page_);
   }
 
-  void onPause() override { flushPending(); }
+  void onPause() override {
+    TouchCalScreen::close();
+    flushPending();
+  }
 
   void onDestroy() override {
+    TouchCalScreen::close();
     lv_async_call_cancel(asyncBuild, this);
     if (saveTimer_) lv_timer_del(saveTimer_);
     saveTimer_ = nullptr;
@@ -535,6 +540,38 @@ private:
                   nullptr);
     Ui::toggleRow(body_, "Fahrenheit (Weather)", s.tempUnit == 1,
                   [](void *, int on) { Settings::update([on](SysSettings &c) { c.tempUnit = on ? 1 : 0; }); }, nullptr);
+
+    Ui::sectionTitle(body_, "Touch");
+    Ui::RowOpts cal;
+    cal.symbol = LV_SYMBOL_GPS;
+    cal.subtitle = TouchCalScreen::calibrated() ? "Calibrated" : "Factory default";
+    cal.chevron = true;
+    Ui::listRow(body_, "Calibrate touch", cal,
+                [](void *ud) {
+                  TouchCalScreen::startCalibration([](void *u) { static_cast<SettingsApp *>(u)->go(Page::Display); }, ud);
+                },
+                this);
+    Ui::RowOpts test;
+    test.symbol = LV_SYMBOL_EDIT;
+    test.subtitle = "See where the screen registers your finger";
+    test.chevron = true;
+    Ui::listRow(body_, "Touch test", test, [](void *) { TouchCalScreen::startTest(); }, nullptr);
+    if (TouchCalScreen::calibrated()) {
+      Ui::RowOpts rst;
+      rst.symbol = LV_SYMBOL_REFRESH;
+      rst.subtitle = "Forget the calibration";
+      Ui::listRow(body_, "Reset touch calibration", rst,
+                  [](void *ud) {
+                    Ui::confirm("Reset touch", "Go back to the factory touch mapping?", "Reset",
+                                [](void *u) {
+                                  TouchCalScreen::reset();
+                                  Toast::show(ToastKind::Success, "Touch calibration reset");
+                                  static_cast<SettingsApp *>(u)->go(Page::Display);
+                                },
+                                ud);
+                  },
+                  this);
+    }
   }
 
   // ------------------------------------------------------------ Sound

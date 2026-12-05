@@ -32,6 +32,7 @@
 #include "TimeService.h"
 #include "TouchDriver.h"
 #include "board_pins.h"
+#include "os_logic/touchcal.h"
 
 namespace {
 TaskHandle_t s_tasks[7] = {nullptr};
@@ -92,6 +93,14 @@ void setup() {
   scanI2c();
   TouchDriver::begin(set.tmap);
   TouchDriver::setTransform(set.tswap, set.tinvx, set.tinvy);
+  {
+    oslogic::TouchCal cal; // Settings > Display > Touch calibration; ignored if it is not sane
+    if (Settings::getBlob("touch", "cal", &cal, sizeof(cal)) == sizeof(cal) &&
+        oslogic::touchCalPlausible(cal, LCD_WIDTH, LCD_HEIGHT)) {
+      const float m[6] = {cal.a, cal.b, cal.c, cal.d, cal.e, cal.f};
+      TouchDriver::setCalibration(m);
+    }
+  }
   // 5. codec muted
   Es8311::begin();
   // 6. panel + LVGL

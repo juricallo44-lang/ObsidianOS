@@ -26,6 +26,13 @@ uint8_t mapIndex();
 const char *mapName(uint8_t idx);
 void setTransform(bool swapXY, bool invertX, bool invertY);
 void getTransform(bool &swapXY, bool &invertX, bool &invertY);
+// Affine correction applied after the orientation transform (Settings >
+// Display > Touch calibration): x' = m0*x + m1*y + m2, y' = m3*x + m4*y + m5.
+// nullptr clears it. setCalibrationEnabled(false) reports uncorrected points
+// while the calibration screen collects taps. UI task (the LVGL input read).
+void setCalibration(const float *m6);
+bool getCalibration(float *m6); // false when none is set
+void setCalibrationEnabled(bool on);
 bool intAsserted();
 // Reads up to kMaxPoints; returns count (0 = released). Skips the bus while
 // INT is idle, but still polls every 50 ms so pulse-mode controllers work.
