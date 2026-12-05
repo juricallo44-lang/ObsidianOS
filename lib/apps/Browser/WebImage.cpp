@@ -7,6 +7,7 @@
 #include <new>
 #include <string.h>
 
+#include "os_logic/pjpeg.h"
 #include "src/extra/libs/sjpg/tjpgd.h"
 
 // LVGL compiles lodepng as C; its header adds C++ wrappers, so declare only
@@ -35,6 +36,7 @@ namespace {
 constexpr size_t kJpegPool = 4096;       // TJpgDec work area (JD_FASTDECODE 0 needs about 3.1 KB)
 constexpr uint32_t kMaxJpegPixels = 40u * 1000u * 1000u;
 constexpr uint32_t kTaskStack = 8192;
+constexpr size_t kProgressiveMemory = 3u * 1024u * 1024u; // working memory for a progressive JPEG
 
 void *psCalloc(size_t n) { return heap_caps_calloc(1, n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT); }
 
@@ -110,6 +112,59 @@ bool finish(Job *j, const uint8_t *src, int sw, int sh, int bpp) {
   return true;
 }
 
+// Largest reduction (1/2, 1/4, 1/8) that still leaves at least the final size.
+uint8_t jpegScale(int w, int h, int dw, int dh) {
+  uint8_t scale = 0;
+  while (scale < 3 && (w >> (scale + 1)) >= dw && (h >> (scale + 1)) >= dh) ++scale;
+  return scale;
+}
+
+// ------------------------------------------------------------ progressive JPEG (os_logic)
+void *psAlloc(size_t n) { return heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT); }
+void psFree(void *p) { heap_caps_free(p); }
+bool jobRunning(void *ctx) { return !cancelled(static_cast<const Job *>(ctx)); }
+
+// TJpgDec reads baseline files only; progressive ones (most photos on modern
+// sites) go through oslogic::pjpegDecode, which decodes straight to the reduced
+// size and keeps only the coefficients that size needs.
+bool decodeProgressive(Job *j) {
+  oslogic::PjpegInfo info{};
+  if (!oslogic::pjpegInfo(j->data, j->len, info)) {
+    j->err = "This picture is damaged";
+    return false;
+  }
+  int dw, dh;
+  fitSize(info.width, info.height, j->maxW, j->maxH, dw, dh);
+  oslogic::PjpegOptions opt;
+  opt.scale = jpegScale(info.width, info.height, dw, dh);
+  opt.maxMemory = kProgressiveMemory;
+  opt.alloc = psAlloc;
+  opt.release = psFree;
+  opt.keepGoing = jobRunning;
+  opt.ctx = j;
+  oslogic::PjpegResult r = oslogic::pjpegDecode(j->data, j->len, opt);
+  heap_caps_free(j->data); // the file is no longer needed
+  j->data = nullptr;
+  switch (r.status) {
+  case oslogic::PjpegStatus::Ok: {
+    bool ok = finish(j, r.rgb, r.width, r.height, 3);
+    heap_caps_free(r.rgb);
+    return ok;
+  }
+  case oslogic::PjpegStatus::NoMemory:
+    j->err = "Not enough memory for this picture";
+    return false;
+  case oslogic::PjpegStatus::Unsupported:
+    j->err = "This kind of JPEG can't be shown";
+    return false;
+  case oslogic::PjpegStatus::Stopped:
+    return false;
+  default:
+    j->err = "This picture is damaged";
+    return false;
+  }
+}
+
 // ------------------------------------------------------------ JPEG (TJpgDec)
 struct JpegIo {
   const uint8_t *data;
@@ -156,7 +211,8 @@ bool decodeJpeg(Job *j) {
   JRESULT rc = jd_prepare(&jd, jpegIn, pool, kJpegPool, &io);
   if (rc != JDR_OK) {
     heap_caps_free(pool);
-    j->err = rc == JDR_FMT3 ? "Progressive JPEG pictures can't be shown" : "This picture is damaged";
+    if (rc == JDR_FMT3) return decodeProgressive(j); // progressive (or another format TJpgDec lacks)
+    j->err = "This picture is damaged";
     return false;
   }
   if ((uint32_t)jd.width * jd.height > kMaxJpegPixels) {
@@ -166,9 +222,7 @@ bool decodeJpeg(Job *j) {
   }
   int dw, dh;
   fitSize(jd.width, jd.height, j->maxW, j->maxH, dw, dh);
-  // largest built-in reduction (1/2, 1/4, 1/8) that still leaves at least the final size
-  uint8_t scale = 0;
-  while (scale < 3 && (jd.width >> (scale + 1)) >= dw && (jd.height >> (scale + 1)) >= dh) ++scale;
+  uint8_t scale = jpegScale(jd.width, jd.height, dw, dh);
   io.sw = (jd.width + (1 << scale) - 1) >> scale;
   io.sh = (jd.height + (1 << scale) - 1) >> scale;
   io.rgb = static_cast<uint8_t *>(psCalloc((size_t)io.sw * (size_t)io.sh * 3));

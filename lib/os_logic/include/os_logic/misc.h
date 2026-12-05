@@ -43,8 +43,10 @@ void fnvHex8(const char *s, char out[9]);
 
 // ---- text
 // Converts UTF-8 to the glyph set of LVGL's built-in Montserrat fonts:
-// printable ASCII plus the degree sign and bullet; accented Latin letters are
-// folded to ASCII, typographic quotes/dashes/ellipsis mapped, others -> '?'.
+// printable ASCII plus the degree sign, bullet and the OK/close symbols;
+// accented Latin letters are folded to ASCII, typographic quotes/dashes/
+// ellipsis and middle dots mapped, decoration (arrows, shapes, dingbats,
+// icon-font and emoji code points) dropped, other letters -> '?'.
 size_t sanitizeText(const char *in, char *out, size_t cap);
 // Word-wrapped pagination over a text buffer. Returns the byte offset where the
 // next page starts (<= len). cols = characters per line, rows = lines per page.

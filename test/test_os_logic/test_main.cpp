@@ -609,6 +609,16 @@ void test_html_tables_and_forms() {
   TEST_ASSERT_NOT_NULL(strstr(out, "\x08" "City\x1F" "Temp\n"));
   TEST_ASSERT_NOT_NULL(strstr(out, "\x07" "Oslo\x1F" "4 C\n"));
   TEST_ASSERT_NOT_NULL(strstr(out, "\x07[1] Rome\x1F" "18 C sunny\n"));
+  // side-by-side boxes don't run together; text split by inline tags still joins
+  const char *boxes = "<div><span>PIZZA</span><span>POGRADEC</span><a href=\"#m\">Menu</a><a href=\"/r\">Book</a>"
+                      "<strong>48</strong><span>hours</span> and <b>bold</b>ly</div>";
+  char small[160];
+  htmlToText(boxes, strlen(boxes), small, sizeof(small), nullptr);
+  TEST_ASSERT_EQUAL_STRING("PIZZA POGRADEC Menu [1] Book 48 hours and boldly", small);
+  const char *icons = "<p>Oven</p><p>\xEE\x80\x81 \xEF\xA3\xBF</p><ul><li>a<ul><li>b</li></ul></li></ul>";
+  htmlToText(icons, strlen(icons), small, sizeof(small), nullptr);
+  TEST_ASSERT_NULL(strstr(small, "\n \n"));
+  TEST_ASSERT_NOT_NULL(strstr(small, "Oven\n\n"));
   // forms
   TEST_ASSERT_EQUAL(2, fc.forms);
   TEST_ASSERT_EQUAL_STRING("/search?old=1#x", fc.action[0]);
@@ -658,6 +668,10 @@ void test_text_and_hash() {
   char out[64];
   sanitizeText("Caf\xC3\xA9 25\xC2\xB0", out, sizeof(out));
   TEST_ASSERT_EQUAL_STRING("Cafe 25\xC2\xB0", out);
+  // decoration is dropped, middle dots become bullets, other scripts stay visible as '?'
+  sanitizeText("Pizza \xC2\xB7 Pogradec \xE2\x86\x97 \xE2\x97\x8E\xEF\xB8\x8F\xF0\x9F\x8D\x95 e\xCC\x81 \xD0\x96", out,
+               sizeof(out));
+  TEST_ASSERT_EQUAL_STRING("Pizza \xE2\x80\xA2 Pogradec   e ?", out);
   TEST_ASSERT_EQUAL_HEX32(0x811C9DC5u, fnv1a32(""));
   TEST_ASSERT_EQUAL_HEX32(0xE40C292Cu, fnv1a32("a"));
   char h[9];
@@ -694,6 +708,7 @@ void test_text_and_hash() {
 void runVoipTests(); // test_voip.cpp
 void runWeatherTests(); // test_weather.cpp
 void runMediaTests(); // test_media.cpp
+void runJpegTests(); // test_jpeg.cpp
 
 static int runAll() {
   UNITY_BEGIN();
@@ -727,6 +742,7 @@ static int runAll() {
   runVoipTests();
   runWeatherTests();
   runMediaTests();
+  runJpegTests();
   return UNITY_END();
 }
 

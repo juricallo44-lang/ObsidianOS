@@ -278,8 +278,21 @@ size_t sanitizeText(const char *in, char *out, size_t cap) {
     case 0xA3: put("GBP"); continue;
     case 0xDF: put("ss"); continue;
     case 0x200B: case 0x200C: case 0x200D: case 0xFEFF: continue;
+    case 0xB7: case 0x2027: case 0x2219: case 0x2023: case 0x2043: case 0x25CF: case 0x25E6:
+      put("\xE2\x80\xA2"); continue; // middle dots and round bullets -> bullet
+    case 0x2713: case 0x2714: case 0x2705: put("\xEF\x80\x8C"); continue; // check marks -> LV_SYMBOL_OK
+    case 0x2717: case 0x2718: case 0x274C: put("\xEF\x80\x8D"); continue; // crosses -> LV_SYMBOL_CLOSE
+    case 0x2605: put("*"); continue; // black star (ratings)
     default: break;
     }
+    // Pure decoration the fonts can't draw is dropped instead of shown as '?':
+    // combining accents (the base letter stays), arrows, technical symbols,
+    // box drawing, shapes, dingbats, icon-font private use, variation
+    // selectors and emoji. Letters of other scripts still become '?'.
+    if ((cp >= 0x300 && cp <= 0x36F) || (cp >= 0x2190 && cp <= 0x23FF) || (cp >= 0x2460 && cp <= 0x27BF) ||
+        (cp >= 0x2900 && cp <= 0x2BFF) || (cp >= 0xE000 && cp <= 0xF8FF) || (cp >= 0xFE00 && cp <= 0xFE0F) ||
+        (cp >= 0x1F000 && cp <= 0x1FAFF))
+      continue;
     char f = foldLatin1(cp);
     if (!f) f = foldExtA(cp);
     out[n++] = f ? f : '?';

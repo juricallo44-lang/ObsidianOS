@@ -2,8 +2,10 @@
 // inside maxW x maxH (never enlarged), on a low-priority background task so the
 // UI keeps running while a large picture decodes.
 //
-// JPEGs are decoded with TJpgDec's built-in 1/2, 1/4, 1/8 scaling, so even a
-// 12-megapixel photo needs well under 1 MB; PNGs are decoded with lodepng and
+// Baseline JPEGs are decoded with TJpgDec's built-in 1/2, 1/4, 1/8 scaling, so
+// even a 12-megapixel photo needs well under 1 MB; progressive JPEGs go through
+// oslogic::pjpegDecode, which also decodes at reduced size (at most 3 MB of
+// working memory, else a smaller size is used); PNGs are decoded with lodepng and
 // are limited to kMaxPngPixels. Both are then box-filtered to the final size.
 // Transparent PNG pixels are blended over `background`.
 //

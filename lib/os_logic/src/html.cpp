@@ -288,6 +288,10 @@ size_t htmlToText(const char *html, size_t len, char *out, size_t cap, HtmlLinkS
   // tables (rich): the row being written on one line
   int tableDepth = 0;
   bool rowOpen = false;
+  // "</span><span>" with nothing between: separate boxes on a real page, so
+  // their texts get a space instead of running together
+  bool afterClose = false;
+  bool gapSpace = false;
   // forms (rich + forms sink)
   if (!rich) forms = nullptr;
   int formCount = 0, fieldCount = 0;
@@ -309,6 +313,8 @@ size_t htmlToText(const char *html, size_t len, char *out, size_t cap, HtmlLinkS
   };
   // Called before each visible character: line-start markers, then a pending [n].
   auto startText = [&]() {
+    if (gapSpace && !w.lastSpace && w.newlines == 0) w.text(" ", 1);
+    gapSpace = afterClose = false;
     if (pendingHeading && rowOpen) pendingHeading = false; // headings inside a table cell stay plain
     if (pendingHeading) {
       w.raw(headingMarker);
@@ -366,6 +372,8 @@ size_t htmlToText(const char *html, size_t len, char *out, size_t cap, HtmlLinkS
         p = gt + 1;
         continue;
       }
+      if (closing) afterClose = true;
+      else if (afterClose) gapSpace = true;
       static const char *const kSkip[] = {"script", "style", "nav", "header", "footer", "head", "noscript", "svg", "form", "iframe", "aside"};
       bool skipped = false;
       if (!closing) {
@@ -624,10 +632,19 @@ size_t htmlToText(const char *html, size_t len, char *out, size_t cap, HtmlLinkS
     }
   }
   free(tmp);
-  // collapse excessive blank lines
+  // collapse excessive blank lines; a line left holding only spaces (its
+  // icons dropped by sanitizeText) counts as blank
   size_t k = 0;
   int nl = 0;
   for (size_t i = 0; i < n; ++i) {
+    if (out[i] == ' ' && (i == 0 || out[i - 1] == '\n')) {
+      size_t j = i;
+      while (j < n && out[j] == ' ') ++j;
+      if (j == n || out[j] == '\n') {
+        i = j - 1;
+        continue;
+      }
+    }
     if (out[i] == '\n') {
       if (++nl > 2) continue;
     } else {
