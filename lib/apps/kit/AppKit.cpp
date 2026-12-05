@@ -297,7 +297,7 @@ time_t dayStart(time_t t) {
 void isoDate(time_t t, char out[11]) {
   struct tm tm;
   TimeService::localFrom(t, tm);
-  char buf[24];
+  char buf[40]; // room for any int values
   snprintf(buf, sizeof(buf), "%04d-%02d-%02d", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday);
   strlcpy(out, buf, 11);
 }
