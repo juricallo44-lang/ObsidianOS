@@ -114,8 +114,7 @@ public:
   void onDestroy() override {
     if (timer_) lv_timer_del(timer_);
     timer_ = nullptr;
-    setAwake(false);
-    AppManager::setFullscreen(false);
+    setAwake(false); // the shell restores the chrome once the app is gone
   }
 
   bool onBack() override {

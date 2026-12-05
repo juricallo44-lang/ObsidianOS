@@ -5,7 +5,7 @@
 #include "AppBase.h"
 
 #ifndef OS_REQUIRE_ALL_FACTORIES
-#define OS_REQUIRE_ALL_FACTORIES 0
+#define OS_REQUIRE_ALL_FACTORIES 1
 #endif
 
 #define OS_FACTORY(ID) OS_FACTORY_##ID
@@ -26,6 +26,7 @@ AppBase *createBreatheApp();
 AppBase *createCoinApp();
 AppBase *createRandomApp();
 AppBase *createMultiplyApp();
+AppBase *createAboutApp();
 AppBase *createSettingsApp();
 AppBase *createMetroRunApp();
 AppBase *createCompassApp();
@@ -97,4 +98,4 @@ AppBase *createWalletApp();
 #define OS_FACTORY_Photos (&createPhotosApp)
 #define OS_FACTORY_Camera (&createCameraApp)
 #define OS_FACTORY_Settings (&createSettingsApp)
-#define OS_FACTORY_About nullptr
+#define OS_FACTORY_About (&createAboutApp)

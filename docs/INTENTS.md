@@ -19,6 +19,9 @@
 | Reminders | `create` | title | time (time_t) | - |
 | Clock | `timer`, `alarms` | - | - | Control Center |
 | Books, Photos, Music | `open_path` | absolute file path | - | Files |
+| Settings | `page` | `wifi` (opens the Wi-Fi page) | - | News (offline hint) |
 
 Shared files: Browser keeps `/littlefs/browser_history.json`
 (`{"items":[{"t","u","ts"}]}`, newest first, at most 50), which Bookmarks imports.
+
+Maps pins: `/littlefs/maps_pins.json` (`{"pins":[{"n","la","lo"}]}`, at most 50), read by Compass.

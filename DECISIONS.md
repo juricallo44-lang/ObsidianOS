@@ -42,3 +42,27 @@ One line per autonomous decision: decision — reason.
 - `[env:native]` adds `-DUNITY_INCLUDE_DOUBLE -DUNITY_DOUBLE_PRECISION=1e-12` and `-Wall -Wextra` — Unity's double assertions are compiled out by default, and the tests obey the same warning rule as the firmware.
 - The expression engine closes missing right parentheses at the end of input (`sqrt(16` = 4), as phone calculators do; the tests pin this behaviour, while unbalanced `)` , empty `()`, dangling operators and empty input remain syntax errors.
 - The test file provides `setup()`/`loop()` under `ARDUINO`, so the same suite can also run on the board.
+
+## Phase 4 — the 44 apps
+- Modals are a stack (`Ui::sheet/confirm/prompt/actionSheet`), deleted with `lv_obj_del_async` — a callback may open the next modal (prompt -> confirm chains) while the previous one is still unwinding its event.
+- Lists that can grow without bound (notes, mail, call log, files, history) page in fixed chunks with "Show more" instead of virtual scrolling — bounded object count, no LVGL recycling machinery to get wrong.
+- Rebuilding a view from inside a widget callback always goes through `lv_async_call` (cancelled in `onDestroy`) — never delete the object whose event is running.
+- Inter-app intents are a documented contract (`docs/INTENTS.md`); receivers ignore unknown actions.
+- Calendar events with a reminder create a Reminders entry and keep its id (`remId`), so editing or deleting the event updates the reminder too.
+- Weather falls back to Tirana (matching the default time zone) until the user picks a city; picking "Weather" on a place in Maps sets city + coordinates and drops the old forecast cache (`NetService::cacheRemove`); the Weather app re-reads its location on resume.
+- `NetService::cancel()` was added — a superseded News/Browser request is aborted on the net task instead of being parsed and thrown away.
+- Browser links are resolved by letter hit-testing on the recoloured text labels (`lv_label_get_letter_on`) rather than one object per link — long pages stay at a handful of objects.
+- Book pagination uses a conservative character grid (cols x 0.88, rows - 1): proportional text can never overflow a page, at the cost of a little unused space; page tables are computed by an FsJob and cached per book.
+- The Music player state is file-static with a permanent `lv_timer`, so a playlist keeps advancing after the app is paused; the status bar shows a media glyph while it plays.
+- Photo thumbnails are downsampled once into PSRAM buffers (nearest neighbour) instead of letting LVGL zoom full images on every redraw.
+- The call log is a new store (`CallLog`, 100 entries, JSON) shared by Phone and the shell's missed-call notification.
+- The Camera app's Viewfinder tab states that the board has no camera; QR codes are generated with `lv_qrcode` and can be saved as BMP.
+- Maps draws an original, deliberately coarse coastline sketch (hand-placed points, not third-party map data) under the graticule and the os_logic city table; label placement is computed once per view change so every partial-refresh chunk draws the same labels; lines are clipped in double precision before conversion to `lv_coord_t` (zoom 7 spans 40,960 px).
+- Map pins live in `/littlefs/maps_pins.json` behind `Kit::loadMapPins/saveMapPins`, shared by Maps and Compass.
+- Compass Target mode measures from the saved weather location — the board has no GPS. The optional magnetometer is configured on detection; mounting is set with `COMPASS_MAG_ROTATION_DEG` / `COMPASS_MAG_MIRROR`, and the Live tab shows raw X/Y/Z to find them.
+- Metro Run keeps the HomeBar hidden while running (swipes near the bottom belong to the game) and shows it on the pause / game-over cards, which also have an Exit button.
+- Apps never call `AppManager::setFullscreen(false)` from `onDestroy`: an app closed from Recents is destroyed while another app is current, and the shell restores the chrome itself.
+- Settings: slider values (brightness, volumes, LED) apply instantly and are written to NVS 700 ms after the last change — dragging would otherwise write NVS dozens of times a second.
+- Settings' reset actions ask twice (confirm, then type `RESET`) and restart 1.2 s later from an `lv_timer`, so the toast is visible and no blocking delay is needed.
+- About reads task stack high-water marks with `xTaskGetHandle` on the task names from `main.cpp` (stack units are bytes on ESP-IDF); with `LV_MEM_CUSTOM` LVGL allocates from PSRAM, so About reports PSRAM rather than an LVGL pool.
+- Panel and touch knobs set in About apply immediately where the hardware allows (invert, BGR, byte swap, touch transform) and are saved to NVS; the init variant and touch register map are saved and used after a restart.
