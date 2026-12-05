@@ -11,10 +11,12 @@
 #include "AppKit.h"
 #include "AppManager.h"
 #include "NetService.h"
+#include "Settings.h"
 #include "Storage.h"
 #include "SystemState.h"
 #include "TimeService.h"
 #include "Toast.h"
+#include "WebImage.h"
 #include "os_logic/html.h"
 #include "os_logic/misc.h"
 
@@ -30,6 +32,13 @@ constexpr size_t kJsonPrettyCap = 16 * 1024;
 constexpr size_t kParaMax = 1500;
 constexpr size_t kRenderBudget = 16 * 1024;
 constexpr int kRenderObjs = 40;
+constexpr int kMaxImages = 48;
+constexpr size_t kImgSrcBuf = 16 * 1024;
+constexpr uint32_t kImgFileCap = 768 * 1024;          // largest picture file downloaded
+constexpr size_t kImgPageBudget = 3 * 1024 * 1024;    // decoded picture bytes kept per page
+constexpr lv_coord_t kImgMaxH = 420;
+constexpr lv_coord_t kImgDefaultH = 140;
+constexpr uint32_t kImgPollMs = 60;
 constexpr const char *kHome = "about:home";
 constexpr const char *kBookmarksPath = FS_ROOT "/bookmarks.json";
 constexpr const char *kHistoryPath = FS_ROOT "/browser_history.json";
@@ -44,6 +53,22 @@ struct JCtx {
   bool open;
 };
 
+enum class ImgState : uint8_t { Unused, Off, Queued, Fetching, Decoding, Shown, Failed };
+
+// One picture of the page (index from the HTML image table).
+struct WebImg {
+  void *app;
+  uint32_t srcOff; // 1 + offset into Store::imgSrc, 0 = no usable address
+  char alt[100];
+  int16_t link;    // [n] it opens, 0 = none
+  int16_t aw, ah;  // width/height attributes, 0 = unknown
+  ImgState st;
+  lv_obj_t *box;   // placeholder, then the picture's frame
+  lv_obj_t *lbl;   // placeholder text (nullptr once the picture shows)
+  lv_color_t *px;  // decoded RGB565 pixels (PSRAM)
+  lv_img_dsc_t dsc;
+};
+
 // PSRAM-resident bookkeeping (keeps the app object small)
 struct Store {
   char back[kHist][256];
@@ -55,6 +80,8 @@ struct Store {
     void *app;
     int idx;
   } hctx[kHomeMax];
+  WebImg imgs[kMaxImages];
+  char imgSrc[kImgSrcBuf];
 };
 
 void *psAlloc(size_t n) { return heap_caps_calloc(1, n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT); }
@@ -141,6 +168,24 @@ bool resolveUrl(const char *base, const char *href, char *out, size_t cap) {
 }
 
 bool linkSinkAdd(void *ctx, int index, const char *href);
+bool imageSinkAdd(void *ctx, int index, const oslogic::HtmlImage &img);
+
+// Picture formats the decoder can't show, judged from the address ("SVG"...); nullptr = try it.
+const char *kindFromUrl(const char *url) {
+  const char *end = url;
+  while (*end && *end != '?' && *end != '#') ++end;
+  const char *dot = end;
+  while (dot > url && *(dot - 1) != '.' && *(dot - 1) != '/') --dot;
+  if (dot == url || *(dot - 1) != '.') return nullptr;
+  size_t n = (size_t)(end - dot);
+  static const struct {
+    const char *ext;
+    const char *kind;
+  } kExt[] = {{"svg", "SVG"}, {"gif", "GIF"}, {"webp", "WebP"}, {"avif", "AVIF"}, {"ico", "ICO"}, {"bmp", "BMP"}};
+  for (const auto &e : kExt)
+    if (strlen(e.ext) == n && !strncasecmp(dot, e.ext, n)) return e.kind;
+  return nullptr;
+}
 
 class BrowserApp : public AppBase {
 public:
@@ -177,6 +222,11 @@ public:
     lv_obj_set_pos(content_, 0, Ui::kHeaderH + barH + 4);
     lv_obj_set_size(content_, w, hgt - Ui::kHeaderH - barH - 4 - navH);
     lv_obj_set_style_pad_bottom(content_, 16, 0);
+    contW_ = w - lv_obj_get_style_pad_left(content_, LV_PART_MAIN) - lv_obj_get_style_pad_right(content_, LV_PART_MAIN);
+    showImages_ = Settings::getInt("browser", "images", 1) != 0;
+    imgTimer_ = lv_timer_create([](lv_timer_t *t) { static_cast<BrowserApp *>(t->user_data)->onImgTimer(); },
+                                kImgPollMs, this);
+    lv_timer_pause(imgTimer_);
 
     lv_obj_t *nav = Ui::row(root, 4);
     lv_obj_set_pos(nav, 0, hgt - navH);
@@ -206,6 +256,8 @@ public:
     if (req_) NetService::cancel(req_);
     req_ = 0;
     releaseAll();
+    if (imgTimer_) lv_timer_del(imgTimer_);
+    imgTimer_ = nullptr;
   }
 
   bool onBack() override {
@@ -220,7 +272,12 @@ public:
   }
 
   void onEvent(const UiEvent &ev) override {
-    if (ev.type != EventType::NetResult || ev.requestId != req_ || !req_) return;
+    if (ev.type != EventType::NetResult) return;
+    if (imgReq_ && ev.requestId == imgReq_) {
+      onImageData(ev);
+      return;
+    }
+    if (ev.requestId != req_ || !req_) return;
     req_ = 0;
     setLoadingUi(false);
     const char *body = static_cast<const char *>(ev.payload);
@@ -252,6 +309,25 @@ public:
     if (index > nLinks_) nLinks_ = index;
   }
 
+  bool onImageAdd(int index, const oslogic::HtmlImage &im) {
+    if (index < 1 || index > kMaxImages) return false;
+    WebImg &m = store_->imgs[index - 1];
+    m = WebImg{};
+    m.app = this;
+    size_t l = strlen(im.src) + 1;
+    if (l > 1 && l <= 400 && imgSrcUsed_ + l <= kImgSrcBuf) {
+      memcpy(store_->imgSrc + imgSrcUsed_, im.src, l);
+      m.srcOff = (uint32_t)imgSrcUsed_ + 1;
+      imgSrcUsed_ += l;
+    }
+    oslogic::sanitizeText(im.alt, m.alt, sizeof(m.alt));
+    m.link = (int16_t)(im.link > 0 && im.link <= kMaxLinks ? im.link : 0);
+    m.aw = (int16_t)(im.width > 0 && im.width < 10000 ? im.width : 0);
+    m.ah = (int16_t)(im.height > 0 && im.height < 10000 ? im.height : 0);
+    nImgs_ = index;
+    return true;
+  }
+
 private:
   lv_obj_t *root_ = nullptr;
   lv_obj_t *titleLbl_ = nullptr;
@@ -277,6 +353,16 @@ private:
   char cur_[256] = {0};
   char pageTitle_[96] = {0};
   char linkColor_[8] = {0};
+  // pictures
+  int nImgs_ = 0;
+  size_t imgSrcUsed_ = 0;
+  uint32_t imgReq_ = 0;
+  int imgIdx_ = -1;                  // picture being downloaded or decoded
+  WebImage::Job *job_ = nullptr;
+  lv_timer_t *imgTimer_ = nullptr;
+  size_t imgBytes_ = 0;
+  bool showImages_ = true;
+  lv_coord_t contW_ = 296;
 
   void releaseAll() {
     freePage();
@@ -286,7 +372,30 @@ private:
     linkBuf_ = nullptr;
   }
 
+  void stopImages() {
+    if (imgReq_) NetService::cancel(imgReq_);
+    imgReq_ = 0;
+    WebImage::release(job_);
+    job_ = nullptr;
+    imgIdx_ = -1;
+    if (imgTimer_) lv_timer_pause(imgTimer_);
+  }
+
   void freePage() {
+    stopImages();
+    if (store_) {
+      for (int i = 0; i < nImgs_; ++i) {
+        WebImg &m = store_->imgs[i];
+        if (m.px) {
+          lv_img_cache_invalidate_src(&m.dsc);
+          heap_caps_free(m.px);
+        }
+        m = WebImg{};
+      }
+    }
+    nImgs_ = 0;
+    imgSrcUsed_ = 0;
+    imgBytes_ = 0;
     if (text_) heap_caps_free(text_);
     text_ = nullptr;
     textLen_ = pos_ = 0;
@@ -485,8 +594,17 @@ private:
   void showHome() {
     mode_ = Mode::Home;
     Ui::label(content_, "Start", Theme::title());
-    Ui::labelWrap(content_, "Type an address above. Pages are shown as readable text; tap a [n] link to follow it.",
+    Ui::labelWrap(content_,
+                  "Type an address above. Pages are shown in a simple layout with their pictures; tap a [n] link or "
+                  "a linked picture to follow it.",
                   Theme::muted());
+    Ui::toggleRow(content_, "Show pictures", showImages_,
+                  [](void *ud, int on) {
+                    auto *self = static_cast<BrowserApp *>(ud);
+                    self->showImages_ = on != 0;
+                    Settings::setInt("browser", "images", on ? 1 : 0);
+                  },
+                  this);
     int n = 0;
     {
       JsonDocument doc(Json::psram());
@@ -565,7 +683,8 @@ private:
         return;
       }
       oslogic::HtmlLinkSink sink{linkSinkAdd, this};
-      textLen_ = oslogic::htmlToText(body, len, text_, cap, &sink);
+      oslogic::HtmlImageSink imgSink{imageSinkAdd, this};
+      textLen_ = oslogic::htmlToText(body, len, text_, cap, &sink, &imgSink);
       if (textLen_ >= cap) textLen_ = cap - 1;
       text_[textLen_] = 0;
     } else {
@@ -603,7 +722,7 @@ private:
     size_t w = 0;
     bool sp = true;
     for (const char *s = tmp; *s && w + 1 < cap; ++s) {
-      bool ws = isspace((unsigned char)*s) || *s == oslogic::kHeadingMarker1 || *s == oslogic::kHeadingMarker2;
+      bool ws = isspace((unsigned char)*s) || oslogic::isHtmlMarker(*s);
       if (ws) {
         if (!sp) out[w++] = ' ';
         sp = true;
@@ -617,7 +736,7 @@ private:
   }
 
   // ------------------------------------------------------------ text rendering (paged)
-  static bool isMarker(char c) { return c == oslogic::kHeadingMarker1 || c == oslogic::kHeadingMarker2; }
+  static bool isHeading(char c) { return c == oslogic::kHeadingMarker1 || c == oslogic::kHeadingMarker2; }
 
   void renderMore() {
     if (moreBtn_) {
@@ -632,17 +751,20 @@ private:
         ++pos_;
         continue;
       }
-      if (isMarker(c)) {
+      if (isHeading(c) || c == oslogic::kImageMarker || c == oslogic::kRuleMarker) {
         size_t s = pos_ + 1, e = s;
         while (e < textLen_ && text_[e] != '\n') ++e;
-        addHeading(text_ + s, e - s, c == oslogic::kHeadingMarker1);
+        if (c == oslogic::kImageMarker) addImageBox(atoi(text_ + s));
+        else if (c == oslogic::kRuleMarker) addRule();
+        else addHeading(text_ + s, e - s, c == oslogic::kHeadingMarker1);
         pos_ = e;
         ++objs;
         continue;
       }
       size_t s = pos_, e = s;
       while (e < textLen_) {
-        if (text_[e] == '\n' && (e + 1 >= textLen_ || text_[e + 1] == '\n' || isMarker(text_[e + 1]))) break;
+        if (text_[e] == '\n' && (e + 1 >= textLen_ || text_[e + 1] == '\n' || oslogic::isHtmlMarker(text_[e + 1])))
+          break;
         if (e - s >= kParaMax && (text_[e] == '\n' || text_[e] == ' ')) break;
         if (e - s >= kParaMax + 400) {
           while (e > s && ((unsigned char)text_[e] & 0xC0) == 0x80) --e; // keep UTF-8 sequences whole
@@ -661,6 +783,7 @@ private:
       moreBtn_ = Ui::button(content_, t, false, [](void *ud) { static_cast<BrowserApp *>(ud)->renderMore(); }, this);
       lv_obj_set_width(moreBtn_, lv_pct(100));
     }
+    kickImages();
   }
 
   void addHeading(const char *s, size_t n, bool big) {
@@ -671,6 +794,22 @@ private:
     lv_obj_t *l = Ui::labelWrap(content_, buf, big ? Theme::title() : Theme::text());
     if (!big) lv_obj_set_style_text_font(l, Theme::font16(), 0);
     lv_obj_set_style_text_color(l, Theme::pal().accent, 0);
+    size_t re;
+    for (size_t i = 0; i < n && nLinks_ > 0; ++i) {
+      if (linkRefAt(buf, i, n, re)) { // a linked heading opens its link when tapped
+        lv_obj_add_flag(l, LV_OBJ_FLAG_CLICKABLE);
+        KIT_EVENT(l, BrowserApp, onParaClick, LV_EVENT_CLICKED);
+        break;
+      }
+    }
+  }
+
+  void addRule() {
+    lv_obj_t *r = lv_obj_create(content_);
+    lv_obj_remove_style_all(r);
+    lv_obj_set_size(r, lv_pct(100), 1);
+    lv_obj_set_style_bg_color(r, Theme::pal().divider, 0);
+    lv_obj_set_style_bg_opa(r, LV_OPA_COVER, 0);
   }
 
   static bool linkRefAt(const char *t, size_t i, size_t end, size_t &refEnd) {
@@ -683,6 +822,10 @@ private:
   }
 
   void addPara(size_t s, size_t e) {
+    const char kind = mode_ == Mode::Html ? text_[s] : 0;
+    const bool quote = kind == oslogic::kQuoteMarker, caption = kind == oslogic::kCaptionMarker;
+    if (quote || caption) ++s;
+    if (s >= e) return;
     bool links = mode_ == Mode::Html && nLinks_ > 0;
     size_t cap = (e - s) * 2 + 64;
     if (links) cap += (e - s) / 3 * 10;
@@ -713,6 +856,17 @@ private:
     lv_obj_t *l = Ui::labelWrap(content_, buf, mode_ == Mode::Text ? Theme::text() : nullptr);
     heap_caps_free(buf);
     if (links) lv_label_set_recolor(l, true);
+    if (quote) {
+      lv_obj_set_style_pad_left(l, 10, 0);
+      lv_obj_set_style_border_side(l, LV_BORDER_SIDE_LEFT, 0);
+      lv_obj_set_style_border_width(l, 3, 0);
+      lv_obj_set_style_border_color(l, Theme::pal().accent, 0);
+      lv_obj_set_style_text_color(l, Theme::pal().muted, 0);
+    } else if (caption) {
+      lv_obj_set_style_text_font(l, Theme::font12(), 0);
+      lv_obj_set_style_text_color(l, Theme::pal().muted, 0);
+      lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+    }
     if (any) {
       lv_obj_add_flag(l, LV_OBJ_FLAG_CLICKABLE);
       KIT_EVENT(l, BrowserApp, onParaClick, LV_EVENT_CLICKED);
@@ -758,6 +912,218 @@ private:
       return;
     }
     navigate(url, true);
+  }
+
+  // ------------------------------------------------------------ pictures
+  // Placeholders are made as text is rendered; pictures then download one at a
+  // time and decode on a background task (WebImage), polled by imgTimer_.
+  void addImageBox(int index) {
+    if (index < 1 || index > nImgs_) return;
+    WebImg &m = store_->imgs[index - 1];
+    if (m.box) return;
+    lv_coord_t h = kImgDefaultH;
+    if (m.aw > 0 && m.ah > 0) {
+      lv_coord_t w = m.aw < contW_ ? m.aw : contW_;
+      h = (lv_coord_t)((int32_t)m.ah * w / m.aw);
+      if (h > kImgMaxH) h = kImgMaxH;
+      if (h < 32) h = 32;
+    }
+    lv_obj_t *box = lv_obj_create(content_);
+    lv_obj_remove_style_all(box);
+    lv_obj_set_size(box, lv_pct(100), h);
+    lv_obj_set_style_bg_color(box, Theme::pal().tile, 0);
+    lv_obj_set_style_bg_opa(box, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(box, 8, 0);
+    lv_obj_set_style_pad_all(box, 8, 0);
+    lv_obj_set_flex_flow(box, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(box, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_clear_flag(box, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *lbl = lv_label_create(box);
+    lv_label_set_long_mode(lbl, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(lbl, lv_pct(100));
+    lv_obj_set_style_text_font(lbl, Theme::font12(), 0);
+    lv_obj_set_style_text_color(lbl, Theme::pal().muted, 0);
+    lv_obj_set_style_text_align(lbl, LV_TEXT_ALIGN_CENTER, 0);
+    m.box = box;
+    m.lbl = lbl;
+    lv_obj_add_event_cb(
+        box, [](lv_event_t *e) {
+          auto *im = static_cast<WebImg *>(lv_event_get_user_data(e));
+          static_cast<BrowserApp *>(im->app)->onImageTap(*im);
+        },
+        LV_EVENT_CLICKED, &m);
+    if (!m.srcOff) {
+      failImage(m, "Its address is too long");
+    } else if (showImages_) {
+      m.st = ImgState::Queued;
+      imageLabel(m, "Loading picture...");
+    } else {
+      m.st = ImgState::Off;
+      imageLabel(m, "Tap to show");
+    }
+    updateImageTap(m);
+  }
+
+  void imageLabel(WebImg &m, const char *status) {
+    if (!m.lbl) return;
+    char t[180];
+    if (m.alt[0]) snprintf(t, sizeof(t), "%s\n%s", m.alt, status);
+    else snprintf(t, sizeof(t), "Picture\n%s", status);
+    lv_label_set_text(m.lbl, t);
+  }
+
+  // tappable while off (to load it) or when it is a link
+  void updateImageTap(WebImg &m) {
+    if (m.st == ImgState::Off || m.link > 0) lv_obj_add_flag(m.box, LV_OBJ_FLAG_CLICKABLE);
+    else lv_obj_clear_flag(m.box, LV_OBJ_FLAG_CLICKABLE);
+  }
+
+  void onImageTap(WebImg &m) {
+    if (m.st == ImgState::Off) {
+      m.st = ImgState::Queued;
+      imageLabel(m, "Loading picture...");
+      updateImageTap(m);
+      kickImages();
+      return;
+    }
+    if (m.link > 0) openLink(m.link);
+  }
+
+  void failImage(WebImg &m, const char *reason) {
+    m.st = ImgState::Failed;
+    if (!m.box) return;
+    imageLabel(m, reason);
+    lv_obj_set_height(m.box, LV_SIZE_CONTENT);
+    updateImageTap(m);
+  }
+
+  void failFormat(WebImg &m, const char *kind) {
+    char why[64];
+    if (!strcmp(kind, "unknown")) strlcpy(why, "This file is not a picture", sizeof(why));
+    else snprintf(why, sizeof(why), "%s pictures can't be shown", kind);
+    failImage(m, why);
+  }
+
+  void showImage(WebImg &m, lv_color_t *px, int w, int h) {
+    if (w < 16 && h < 16) { // spacer or tracking pixel
+      heap_caps_free(px);
+      m.st = ImgState::Failed;
+      lv_obj_add_flag(m.box, LV_OBJ_FLAG_HIDDEN);
+      return;
+    }
+    m.px = px;
+    m.dsc = lv_img_dsc_t{};
+    m.dsc.header.cf = LV_IMG_CF_TRUE_COLOR;
+    m.dsc.header.w = (uint32_t)w;
+    m.dsc.header.h = (uint32_t)h;
+    m.dsc.data_size = (uint32_t)w * (uint32_t)h * sizeof(lv_color_t);
+    m.dsc.data = reinterpret_cast<const uint8_t *>(px);
+    imgBytes_ += m.dsc.data_size;
+    lv_obj_clean(m.box);
+    m.lbl = nullptr;
+    lv_obj_set_height(m.box, h);
+    lv_obj_set_style_pad_all(m.box, 0, 0);
+    lv_obj_set_style_bg_opa(m.box, LV_OPA_TRANSP, 0);
+    lv_obj_t *img = lv_img_create(m.box);
+    lv_img_set_src(img, &m.dsc);
+    m.st = ImgState::Shown;
+    updateImageTap(m);
+  }
+
+  bool imagesWaiting() const {
+    for (int i = 0; i < nImgs_; ++i)
+      if (store_->imgs[i].st == ImgState::Queued) return true;
+    return false;
+  }
+
+  void kickImages() {
+    if (!imgTimer_ || mode_ != Mode::Html) return;
+    pumpImages();
+    if (job_ || imgReq_ || imagesWaiting()) lv_timer_resume(imgTimer_);
+  }
+
+  // Starts the next queued picture's download when nothing else is loading.
+  void pumpImages() {
+    if (!store_ || imgReq_ || job_ || req_ || mode_ != Mode::Html) return;
+    for (int i = 0; i < nImgs_; ++i) {
+      WebImg &m = store_->imgs[i];
+      if (m.st != ImgState::Queued) continue;
+      if (imgBytes_ >= kImgPageBudget) {
+        failImage(m, "Not loaded: this page already shows many pictures");
+        continue;
+      }
+      const char *src = store_->imgSrc + m.srcOff - 1;
+      const char *kind = kindFromUrl(src);
+      if (kind) {
+        failFormat(m, kind);
+        continue;
+      }
+      char url[400];
+      if (!resolveUrl(cur_, src, url, sizeof(url))) {
+        failImage(m, "This kind of address can't be loaded");
+        continue;
+      }
+      uint32_t id = NetService::get(url, ParseKind::Raw, kImgFileCap);
+      if (!id) return; // network queue full: the timer tries again
+      imgReq_ = id;
+      AppManager::trackRequest(imgReq_, this);
+      imgIdx_ = i;
+      m.st = ImgState::Fetching;
+      return;
+    }
+  }
+
+  void onImageData(const UiEvent &ev) {
+    imgReq_ = 0;
+    int idx = imgIdx_;
+    imgIdx_ = -1;
+    if (idx < 0 || idx >= nImgs_) return;
+    WebImg &m = store_->imgs[idx];
+    if (ev.i0 < 0 || ev.i0 >= 400 || !ev.payload || ev.len == 0) {
+      failImage(m, ev.i0 < 0 ? NetService::errorText(ev.i0) : "The picture could not be downloaded");
+    } else if (ev.i1 & NetService::kTruncatedFlag) {
+      failImage(m, "The picture file is larger than 768 KB");
+    } else {
+      const uint8_t *d = static_cast<const uint8_t *>(ev.payload);
+      const char *kind = WebImage::unsupportedKind(d, ev.len);
+      if (kind) {
+        failFormat(m, kind);
+      } else {
+        AppManager::claimPayload(); // the decoder owns (and frees) the file now
+        const char *why = nullptr;
+        job_ = WebImage::start(static_cast<uint8_t *>(ev.payload), ev.len, contW_, kImgMaxH, Theme::pal().bg, &why);
+        if (job_) {
+          imgIdx_ = idx;
+          m.st = ImgState::Decoding;
+          imageLabel(m, "Preparing picture...");
+        } else {
+          failImage(m, why ? why : "Not enough memory for this picture");
+        }
+      }
+    }
+    kickImages();
+  }
+
+  void onImgTimer() {
+    if (job_) {
+      WebImage::State st = WebImage::state(job_);
+      if (st == WebImage::State::Running) return;
+      if (imgIdx_ >= 0 && imgIdx_ < nImgs_) {
+        WebImg &m = store_->imgs[imgIdx_];
+        if (st == WebImage::State::Done) {
+          int w = 0, h = 0;
+          lv_color_t *px = WebImage::takePixels(job_, w, h);
+          showImage(m, px, w, h);
+        } else {
+          failImage(m, WebImage::error(job_));
+        }
+      }
+      WebImage::release(job_);
+      job_ = nullptr;
+      imgIdx_ = -1;
+    }
+    pumpImages();
+    if (!job_ && !imgReq_ && !imagesWaiting()) lv_timer_pause(imgTimer_);
   }
 
   // ------------------------------------------------------------ JSON view
@@ -908,6 +1274,10 @@ private:
 bool linkSinkAdd(void *ctx, int index, const char *href) {
   static_cast<BrowserApp *>(ctx)->onLinkAdd(index, href);
   return index < kMaxLinks;
+}
+
+bool imageSinkAdd(void *ctx, int index, const oslogic::HtmlImage &img) {
+  return static_cast<BrowserApp *>(ctx)->onImageAdd(index, img);
 }
 } // namespace
 
