@@ -69,6 +69,12 @@ void setResolution(bool qqvga);  // 160x120 for more frames per second
 void setFlip(bool vflip, bool mirror);
 void setQrScan(bool on);         // decode QR codes from the stream (EventType::CamQr)
 void snapshot();                 // best quality, saved to the photos folder (EventType::CamSnapshot)
+// Video: every frame as it arrives, MJPEG AVI in /sd/videos (EventType::CamRecord).
+// Stops by itself when the viewfinder closes, the link drops for 5 s, the
+// resolution changes or the file reaches 1 GB.
+void record(bool on);
+bool recording();
+uint32_t recordingMs();          // length so far
 State state();
 bool activeName(char out[17]);   // the node the viewfinder uses (alias or name)
 Stats stats();

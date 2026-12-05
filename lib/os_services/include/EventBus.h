@@ -47,6 +47,7 @@ enum class EventType : uint16_t {
   CamQr,          // payload = char* decoded QR text
   CamPairPrompt,  // payload = CameraLink::PairPrompt*
   CamSnapshot,    // i0 = 1 saved / 0 failed; payload = CameraLink::Snapshot* (null on failure)
+  CamRecord,      // i0 = 1 started / 0 saved / -1 failed; i1 = length ms; payload = char* path, or the reason
 };
 
 struct UiEvent {

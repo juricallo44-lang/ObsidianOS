@@ -5,6 +5,7 @@
 #include <esp_heap_caps.h>
 #include <freertos/queue.h>
 #include <freertos/semphr.h>
+#include <stdio.h>
 #include <lvgl.h> // for LVGL's TJpgDec only; no LVGL calls here (not the UI task)
 #include <string.h>
 #include <time.h>
@@ -21,6 +22,7 @@
 #include "Settings.h"
 #include "Storage.h"
 #include "SystemState.h"
+#include "os_logic/avi.h"
 #include "os_logic/camproto.h"
 #include "os_logic/qr.h"
 
@@ -78,7 +80,7 @@ struct Rx {
   uint8_t data[kEspNowMax];
 };
 
-enum class Op : uint8_t { View, Res, Flip, Qr, Snap, Connect, PairReply, Forget, Rename };
+enum class Op : uint8_t { View, Res, Flip, Qr, Snap, Rec, Connect, PairReply, Forget, Rename };
 struct UiCmd {
   Op op;
   uint8_t mac[6];
@@ -346,7 +348,187 @@ void chooseActive() {
   unlock();
 }
 
+// ------------------------------------------------------------ video recording (camera task)
+constexpr uint32_t kRecIdleStopMs = 5000; // no frame this long: save what there is
+constexpr uint32_t kRecMaxFrames = 36000; // an hour at 10 fps
+constexpr uint32_t kRecIdxStart = 1024;
+constexpr size_t kRecVbuf = 32 * 1024;    // SD writes in large blocks
+
+struct Rec {
+  FILE *f = nullptr;
+  char *vbuf = nullptr;
+  uint32_t *idx = nullptr; // per frame: offset from 'movi', JPEG length
+  uint32_t idxCap = 0;
+  oslogic::AviInfo info = {};
+  uint8_t res = 0;
+  uint32_t startMs = 0, firstMs = 0, lastMs = 0;
+  char path[96] = "";
+};
+Rec s_rec;
+std::atomic<bool> s_recOn{false};
+std::atomic<uint32_t> s_recStart{0};
+
+void recPost(int32_t state, uint32_t ms, const char *text) {
+  UiEvent ev;
+  ev.type = EventType::CamRecord;
+  ev.i0 = state;
+  ev.i1 = (int32_t)ms;
+  ev.payload = text ? EventBus::dupString(text) : nullptr;
+  EventBus::postUi(ev);
+}
+
+bool recWrite(const void *p, size_t n) {
+  Storage::lock();
+  bool ok = fwrite(p, 1, n, s_rec.f) == n;
+  Storage::unlock();
+  return ok;
+}
+
+void recRelease() {
+  heap_caps_free(s_rec.vbuf);
+  heap_caps_free(s_rec.idx);
+  s_rec = Rec{};
+  s_recOn = false;
+}
+
+void recStart(uint32_t now) {
+  if (s_rec.f) return;
+  if (!Storage::sdMounted()) {
+    recPost(-1, 0, "Insert an SD card to record video");
+    return;
+  }
+  if (s_active < 0 || !s_viewing || !s_streamOn) {
+    recPost(-1, 0, "Connect a camera node first");
+    return;
+  }
+  const char *dir = SD_ROOT "/videos";
+  Storage::mkdirs(dir);
+  char name[40];
+  time_t t = time(nullptr);
+  struct tm tmv;
+  localtime_r(&t, &tmv);
+  if (tmv.tm_year >= 120) strftime(name, sizeof(name), "cam_%Y%m%d_%H%M%S.avi", &tmv);
+  else snprintf(name, sizeof(name), "cam_%lu.avi", (unsigned long)now);
+  Storage::joinPath(s_rec.path, sizeof(s_rec.path), dir, name);
+  s_rec.idx = static_cast<uint32_t *>(heap_caps_malloc(sizeof(uint32_t) * 2 * kRecIdxStart, MALLOC_CAP_SPIRAM));
+  s_rec.idxCap = kRecIdxStart;
+  s_rec.vbuf = static_cast<char *>(heap_caps_malloc(kRecVbuf, MALLOC_CAP_SPIRAM));
+  if (s_rec.idx && s_rec.vbuf) {
+    Storage::lock();
+    s_rec.f = fopen(s_rec.path, "wb");
+    if (s_rec.f) setvbuf(s_rec.f, s_rec.vbuf, _IOFBF, kRecVbuf);
+    Storage::unlock();
+  }
+  uint8_t hdr[oslogic::kAviHeaderSize];
+  bool ok = s_rec.f && oslogic::aviHeader(s_rec.info, hdr, sizeof(hdr)) && recWrite(hdr, sizeof(hdr));
+  if (!ok) {
+    if (s_rec.f) {
+      Storage::lock();
+      fclose(s_rec.f);
+      Storage::unlock();
+      Storage::remove(s_rec.path);
+    }
+    recRelease();
+    recPost(-1, 0, "The video file could not be created");
+    return;
+  }
+  s_rec.startMs = now;
+  s_recStart = now;
+  s_recOn = true;
+  Log::printf("camera: recording to %s\n", s_rec.path);
+  recPost(1, 0, s_rec.path);
+}
+
+// failure: why the clip ended early (nullptr = a normal stop)
+void recStop(uint32_t now, const char *failure) {
+  if (!s_rec.f) return;
+  oslogic::AviInfo &in = s_rec.info;
+  bool ok = in.frames > 0;
+  if (ok) {
+    uint32_t span = s_rec.lastMs - s_rec.firstMs;
+    in.usPerFrame = in.frames > 1 ? (uint32_t)((uint64_t)span * 1000u / (in.frames - 1)) : 100000;
+    if (in.usPerFrame < 1000) in.usPerFrame = 1000;
+    // the index goes right after the last whole frame (a failed write may have left part of one)
+    Storage::lock();
+    ok = fflush(s_rec.f) == 0 && fseek(s_rec.f, (long)(oslogic::kAviHeaderSize + in.moviBytes), SEEK_SET) == 0;
+    Storage::unlock();
+    uint8_t buf[oslogic::kAviIndexEntry * 32];
+    oslogic::aviIndexHeader(in.frames, buf);
+    ok = ok && recWrite(buf, 8);
+    for (uint32_t i = 0; ok && i < in.frames;) {
+      uint32_t n = 0;
+      for (; n < 32 && i < in.frames; ++n, ++i)
+        oslogic::aviIndexEntry(s_rec.idx[2 * i], s_rec.idx[2 * i + 1], buf + n * oslogic::kAviIndexEntry);
+      ok = recWrite(buf, n * oslogic::kAviIndexEntry);
+    }
+    uint8_t hdr[oslogic::kAviHeaderSize];
+    Storage::lock();
+    ok = ok && fflush(s_rec.f) == 0 && fseek(s_rec.f, 0, SEEK_SET) == 0;
+    Storage::unlock();
+    ok = ok && oslogic::aviHeader(in, hdr, sizeof(hdr)) && recWrite(hdr, sizeof(hdr));
+  }
+  Storage::lock();
+  ok = fclose(s_rec.f) == 0 && ok;
+  Storage::unlock();
+  uint32_t ms = in.frames ? s_rec.lastMs - s_rec.firstMs : now - s_rec.startMs;
+  if (!in.frames) {
+    Storage::remove(s_rec.path);
+    recPost(-1, 0, failure ? failure : "No frames arrived from the camera");
+  } else if (!ok) {
+    recPost(-1, ms, failure ? failure : "The video could not be saved");
+  } else {
+    Log::printf("camera: video %s (%lu frames, %lu ms)%s%s\n", s_rec.path, (unsigned long)in.frames,
+                (unsigned long)ms, failure ? ": " : "", failure ? failure : "");
+    recPost(0, ms, s_rec.path);
+  }
+  recRelease();
+}
+
+void recFrame(const uint8_t *jpg, size_t len, uint8_t res, uint32_t now) {
+  if (!s_rec.f || !len) return;
+  oslogic::AviInfo &in = s_rec.info;
+  if (!in.frames) {
+    s_rec.res = res;
+    bool small = res == (uint8_t)Res::Qqvga;
+    in.width = small ? 160 : 320;
+    in.height = small ? 120 : 240;
+    s_rec.firstMs = now;
+  } else if (res != s_rec.res) {
+    recStop(now, nullptr); // one clip has one picture size
+    return;
+  }
+  uint32_t bytes = oslogic::aviFrameBytes((uint32_t)len);
+  if (in.frames >= kRecMaxFrames || in.moviBytes + bytes > oslogic::kAviMaxMovi) {
+    recStop(now, nullptr);
+    return;
+  }
+  if (in.frames >= s_rec.idxCap) {
+    uint32_t cap = s_rec.idxCap * 2;
+    auto *grown = static_cast<uint32_t *>(heap_caps_realloc(s_rec.idx, sizeof(uint32_t) * 2 * cap, MALLOC_CAP_SPIRAM));
+    if (!grown) {
+      recStop(now, "Out of memory");
+      return;
+    }
+    s_rec.idx = grown;
+    s_rec.idxCap = cap;
+  }
+  uint8_t ch[oslogic::kAviChunkHeader];
+  oslogic::aviFrameHeader((uint32_t)len, ch);
+  static const uint8_t kPad = 0;
+  if (!recWrite(ch, sizeof(ch)) || !recWrite(jpg, len) || ((len & 1) && !recWrite(&kPad, 1))) {
+    recStop(now, "The SD card is full or was removed");
+    return;
+  }
+  s_rec.idx[2 * in.frames] = 4 + in.moviBytes;
+  s_rec.idx[2 * in.frames + 1] = (uint32_t)len;
+  in.moviBytes += bytes;
+  if (len > in.maxFrame) in.maxFrame = (uint32_t)len;
+  ++in.frames;
+  s_rec.lastMs = now;
+}
+
 void stopStream() {
+  recStop(millis(), nullptr);
   if (s_active >= 0 && s_streamOn) sendCmd(s_nodes[s_active].mac, CmdId::Stop, 0, 0);
   s_streamOn = false;
   s_busy = false;
@@ -503,6 +685,7 @@ void onChunk(Node &n, const uint8_t *data, size_t len, uint32_t now) {
       s_snapPending = false;
       saveSnapshot(s_asm.data(), s_asm.length());
     } else if (s_viewing) {
+      recFrame(s_asm.data(), s_asm.length(), s_asm.res(), now); // every frame, even ones the screen skips
       showFrame(n, now);
     }
   } else if (r == FrameAssembler::Add::Corrupt) {
@@ -512,6 +695,8 @@ void onChunk(Node &n, const uint8_t *data, size_t len, uint32_t now) {
 }
 
 void framesTick(uint32_t now) {
+  if (s_rec.f && now - (s_rec.info.frames ? s_rec.lastMs : s_rec.startMs) > kRecIdleStopMs)
+    recStop(now, s_rec.info.frames ? "The camera stopped sending" : nullptr);
   if (s_active < 0) return;
   Node &n = s_nodes[s_active];
   if (s_asm.active() && now - s_lastChunkAt > kStallMs) {
@@ -870,6 +1055,10 @@ void handleCmd(const UiCmd &c, uint32_t now) {
     s_snapStarted = now;
     sendCmd(s_nodes[s_active].mac, CmdId::Snapshot, 0, 0, &s_snapSeq);
     break;
+  case Op::Rec:
+    if (c.a) recStart(now);
+    else recStop(now, nullptr);
+    break;
   case Op::Connect: {
     lock();
     bool trusted = trustedIndex(c.mac) >= 0;
@@ -1031,6 +1220,9 @@ void setFlip(bool vflip, bool mirror) {
 }
 void setQrScan(bool on) { postSimple(Op::Qr, on ? 1 : 0); }
 void snapshot() { postSimple(Op::Snap, 1); }
+void record(bool on) { postSimple(Op::Rec, on ? 1 : 0); }
+bool recording() { return s_recOn.load(); }
+uint32_t recordingMs() { return s_recOn.load() ? millis() - s_recStart.load() : 0; }
 State state() { return (State)s_state.load(); }
 
 bool activeName(char out[17]) {

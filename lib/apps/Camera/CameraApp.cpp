@@ -112,6 +112,7 @@ public:
     case EventType::CamState: refreshState(); break;
     case EventType::CamQr: onQr(static_cast<const char *>(ev.payload)); break;
     case EventType::CamSnapshot: onSnapshot(ev.i0 == 1, static_cast<const CameraLink::Snapshot *>(ev.payload)); break;
+    case EventType::CamRecord: onRecord((int)ev.i0, (uint32_t)ev.i1, static_cast<const char *>(ev.payload)); break;
     default: break;
     }
   }
@@ -140,7 +141,7 @@ private:
   lv_obj_t *body_ = nullptr;
   lv_coord_t bodyPadH_ = 12;
   lv_obj_t *preview_ = nullptr, *img_ = nullptr, *stateLbl_ = nullptr, *infoLbl_ = nullptr, *qrBadge_ = nullptr;
-  lv_obj_t *thumb_ = nullptr, *shutter_ = nullptr, *qrBtn_ = nullptr;
+  lv_obj_t *thumb_ = nullptr, *shutter_ = nullptr, *qrBtn_ = nullptr, *recBtn_ = nullptr, *recBadge_ = nullptr;
   lv_timer_t *statsTimer_ = nullptr;
   bool viewing_ = false, haveFrame_ = false, capturing_ = false, qrOn_ = false;
   lv_img_dsc_t frameDsc_ = {};
@@ -461,8 +462,19 @@ private:
     lv_label_set_text(qrBadge_, "Scanning for QR codes");
     lv_obj_align(qrBadge_, LV_ALIGN_BOTTOM_MID, 0, -6);
     lv_obj_add_flag(qrBadge_, LV_OBJ_FLAG_HIDDEN);
+    recBadge_ = lv_label_create(preview_);
+    lv_obj_set_style_text_font(recBadge_, Theme::font12(), 0);
+    lv_obj_set_style_text_color(recBadge_, lv_color_white(), 0);
+    lv_obj_set_style_bg_color(recBadge_, Theme::pal().error, 0);
+    lv_obj_set_style_bg_opa(recBadge_, LV_OPA_COVER, 0);
+    lv_obj_set_style_pad_hor(recBadge_, 6, 0);
+    lv_obj_set_style_pad_ver(recBadge_, 2, 0);
+    lv_obj_set_style_radius(recBadge_, 4, 0);
+    lv_label_set_text(recBadge_, "REC 0:00");
+    lv_obj_align(recBadge_, LV_ALIGN_TOP_RIGHT, -6, 6);
+    lv_obj_add_flag(recBadge_, LV_OBJ_FLAG_HIDDEN);
 
-    // controls: last photo, nodes, capture, QR, options
+    // controls: last photo, nodes, photo, video, QR, options
     lv_obj_t *r = Ui::row(page_, 8);
     lv_obj_set_width(r, lv_pct(100));
     lv_obj_set_style_pad_hor(r, 10, 0);
@@ -480,9 +492,10 @@ private:
         LV_EVENT_CLICKED, this);
     showThumb();
     Ui::iconButton(r, LV_SYMBOL_LIST, [](void *ud) { static_cast<CameraApp *>(ud)->showNodes(); }, this, 40);
-    shutter_ = Ui::button(r, LV_SYMBOL_IMAGE " Capture", true,
-                          [](void *ud) { static_cast<CameraApp *>(ud)->capture(); }, this);
+    shutter_ = Ui::button(r, LV_SYMBOL_IMAGE, true, [](void *ud) { static_cast<CameraApp *>(ud)->capture(); }, this);
     lv_obj_set_flex_grow(shutter_, 1);
+    recBtn_ = Ui::iconButton(r, LV_SYMBOL_VIDEO, [](void *ud) { static_cast<CameraApp *>(ud)->toggleRecord(); }, this, 40);
+    showRecording();
     qrBtn_ = Ui::button(r, "QR", qrOn_, [](void *ud) { static_cast<CameraApp *>(ud)->toggleQr(); }, this);
     Ui::iconButton(r, LV_SYMBOL_SETTINGS, [](void *ud) { static_cast<CameraApp *>(ud)->showOptions(); }, this, 40);
 
@@ -504,7 +517,7 @@ private:
     }
     if (statsTimer_) lv_timer_del(statsTimer_);
     statsTimer_ = nullptr;
-    preview_ = img_ = stateLbl_ = infoLbl_ = qrBadge_ = thumb_ = shutter_ = qrBtn_ = nullptr;
+    preview_ = img_ = stateLbl_ = infoLbl_ = qrBadge_ = thumb_ = shutter_ = qrBtn_ = recBtn_ = recBadge_ = nullptr;
     haveFrame_ = false;
     if (restoreLayout && body_) {
       lv_obj_set_style_pad_hor(body_, bodyPadH_, 0);
@@ -538,6 +551,7 @@ private:
     }
     bool live = st == CameraLink::State::Connected && haveFrame_;
     lv_label_set_text(stateLbl_, t);
+    showRecording();
     if (live) {
       lv_obj_add_flag(stateLbl_, LV_OBJ_FLAG_HIDDEN);
       CameraLink::Stats s = CameraLink::stats();
@@ -586,13 +600,13 @@ private:
     }
     if (capturing_) return;
     capturing_ = true;
-    if (shutter_) Ui::setButtonText(shutter_, "Saving...");
+    if (shutter_) Ui::setButtonText(shutter_, "...");
     CameraLink::snapshot();
   }
 
   void onSnapshot(bool ok, const CameraLink::Snapshot *s) {
     capturing_ = false;
-    if (shutter_) Ui::setButtonText(shutter_, LV_SYMBOL_IMAGE " Capture");
+    if (shutter_) Ui::setButtonText(shutter_, LV_SYMBOL_IMAGE);
     if (!ok || !s) {
       Toast::error("The photo could not be taken");
       return;
@@ -606,6 +620,51 @@ private:
     showThumb();
     char t[128];
     snprintf(t, sizeof(t), "Photo saved to %s", s->path);
+    Toast::success(t);
+  }
+
+  // ---- video
+  void toggleRecord() {
+    if (CameraLink::recording()) {
+      CameraLink::record(false);
+      return;
+    }
+    if (CameraLink::state() != CameraLink::State::Connected) {
+      Toast::info("Connect a camera node first");
+      return;
+    }
+    CameraLink::record(true);
+  }
+
+  void showRecording() {
+    bool on = CameraLink::recording();
+    if (recBtn_) {
+      Ui::setButtonText(recBtn_, on ? LV_SYMBOL_STOP : LV_SYMBOL_VIDEO);
+      if (on) lv_obj_set_style_bg_color(recBtn_, Theme::pal().error, 0);
+      else lv_obj_remove_local_style_prop(recBtn_, LV_STYLE_BG_COLOR, 0);
+    }
+    if (!recBadge_) return;
+    if (!on) {
+      lv_obj_add_flag(recBadge_, LV_OBJ_FLAG_HIDDEN);
+      return;
+    }
+    uint32_t s = CameraLink::recordingMs() / 1000;
+    lv_label_set_text_fmt(recBadge_, "REC %lu:%02lu", (unsigned long)(s / 60), (unsigned long)(s % 60));
+    lv_obj_clear_flag(recBadge_, LV_OBJ_FLAG_HIDDEN);
+  }
+
+  // state: 1 started, 0 saved, -1 failed; text: the file, or why it failed
+  void onRecord(int state, uint32_t ms, const char *text) {
+    showRecording();
+    if (state == 1) return;
+    if (state < 0) {
+      Toast::error(text && text[0] ? text : "The video could not be saved");
+      return;
+    }
+    char t[160];
+    uint32_t s = ms / 1000;
+    snprintf(t, sizeof(t), "Video saved (%lu:%02lu) to %s", (unsigned long)(s / 60), (unsigned long)(s % 60),
+             text ? text : "the SD card");
     Toast::success(t);
   }
 
