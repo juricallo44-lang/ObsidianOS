@@ -3,11 +3,13 @@
 #include <Arduino.h>
 #include <ArduinoJson.h>
 #include <atomic>
+#include <dirent.h>
 #include <esp_heap_caps.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/stat.h>
 
 #include "AudioService.h"
 #include "Storage.h"
@@ -17,13 +19,13 @@ namespace MusicLib {
 namespace {
 
 constexpr const char *kListsPath = FS_ROOT "/music_lists.json";
-constexpr const char *kRoots[2] = {SD_ROOT "/music", FS_ROOT "/music"};
-constexpr int kDirMax = 400;
-constexpr int kMaxDepth = 4;
+// The whole SD card (music is often not in /music), and /music on the flash
+constexpr const char *kRoots[2] = {SD_ROOT, FS_ROOT "/music"};
+constexpr int kMaxDepth = 8;
 constexpr int kMaxFavs = kMaxTracks;
 constexpr uint32_t kSaveDelayMs = 1500;
 constexpr size_t kMaxArt = 2 * 1024 * 1024;
-using Path = char[160];
+using Path = char[256];
 
 enum : uint8_t { kIdle, kRunning, kDone };
 
@@ -145,23 +147,76 @@ int cmpTitle(const void *a, const void *b) {
   return r ? r : strcmp(x->path, y->path);
 }
 
+// System folders and the folders the OS keeps its own files in
+bool skipDir(const char *dir, const char *name) {
+  if (name[0] == '.' || name[0] == '$') return true; // hidden, $RECYCLE.BIN
+  static const char *const kSystem[] = {"System Volume Information", "LOST.DIR", "FOUND.000", "Android"};
+  for (const char *s : kSystem)
+    if (!strcasecmp(name, s)) return true;
+  if (!strcmp(dir, SD_ROOT)) {
+    static const char *const kOs[] = {"photos", "recordings", "notes", "books"};
+    for (const char *s : kOs)
+      if (!strcasecmp(name, s)) return true;
+  }
+  return false;
+}
+
+// Reads a folder as a stream (no entry limit), probes its tracks, and walks
+// the subfolders after closing it, so only one folder is open at a time.
 void walk(const char *dir, int depth) {
   if (depth > kMaxDepth || s_stageN >= kMaxTracks) return;
-  DirEntry *e = static_cast<DirEntry *>(heap_caps_malloc(sizeof(DirEntry) * kDirMax, MALLOC_CAP_SPIRAM));
-  if (!e) return;
-  int n = Storage::listDir(dir, e, kDirMax);
-  for (int i = 0; i < n && s_stageN < kMaxTracks; ++i) {
-    if (e[i].name[0] == '.') continue;
-    char p[160];
-    Storage::joinPath(p, sizeof(p), dir, e[i].name);
-    if (e[i].isDir) {
-      walk(p, depth + 1);
-    } else if (AudioService::isPlayable(e[i].name)) {
-      if (probeFile(p, e[i].size, s_stage[s_stageN])) ++s_stageN;
+  Storage::lock();
+  DIR *d = opendir(dir);
+  Storage::unlock();
+  if (!d) return;
+  char *subs = nullptr; // subfolder names, NUL-separated
+  size_t subsLen = 0, subsCap = 0;
+  const size_t dl = strlen(dir);
+  Path p;
+  for (;;) {
+    bool fits = false, isDir = false;
+    Storage::lock();
+    struct dirent *e = readdir(d);
+    if (e) {
+      isDir = e->d_type == DT_DIR;
+      fits = dl + 1 + strlen(e->d_name) < sizeof(p); // never cut a path: it would open nothing
+      if (fits) Storage::joinPath(p, sizeof(p), dir, e->d_name);
+    }
+    Storage::unlock();
+    if (!e) break;
+    if (!fits) continue;
+    const char *name = Storage::baseName(p);
+    if (!strcmp(name, ".") || !strcmp(name, "..")) continue;
+    if (isDir) {
+      if (depth >= kMaxDepth || skipDir(dir, name)) continue;
+      size_t nl = strlen(name) + 1;
+      if (subsLen + nl > subsCap) {
+        size_t cap = subsCap ? subsCap * 2 : 2048;
+        while (cap < subsLen + nl) cap *= 2;
+        char *grown = static_cast<char *>(heap_caps_realloc(subs, cap, MALLOC_CAP_SPIRAM));
+        if (!grown) continue;
+        subs = grown;
+        subsCap = cap;
+      }
+      memcpy(subs + subsLen, name, nl);
+      subsLen += nl;
+    } else if (s_stageN < kMaxTracks && AudioService::isPlayable(name)) {
+      struct stat st;
+      Storage::lock();
+      bool ok = stat(p, &st) == 0;
+      Storage::unlock();
+      if (ok && probeFile(p, (uint32_t)st.st_size, s_stage[s_stageN])) ++s_stageN;
       s_examined.fetch_add(1);
     }
   }
-  heap_caps_free(e);
+  Storage::lock();
+  closedir(d);
+  Storage::unlock();
+  for (size_t off = 0; off < subsLen && s_stageN < kMaxTracks; off += strlen(subs + off) + 1) {
+    Storage::joinPath(p, sizeof(p), dir, subs + off);
+    walk(p, depth + 1);
+  }
+  heap_caps_free(subs);
 }
 
 void scanTask(void *) {
@@ -308,7 +363,7 @@ void rescan() {
   s_examined.store(0);
   s_scan.store(kRunning);
   ++s_gen;
-  if (xTaskCreatePinnedToCore(scanTask, "musicscan", 10240, nullptr, 1, nullptr, 0) != pdPASS) {
+  if (xTaskCreatePinnedToCore(scanTask, "musicscan", 12288, nullptr, 1, nullptr, 0) != pdPASS) {
     heap_caps_free(s_stage);
     s_stage = nullptr;
     s_scan.store(kIdle);
@@ -370,11 +425,12 @@ const char *albumOf(const Track &t) { return t.album[0] ? t.album : "Unknown alb
 
 void folderOf(const Track &t, char *out, size_t cap) {
   int l = parentLen(t);
-  char dir[160];
+  Path dir;
   strlcpy(dir, t.path, (size_t)l + 1 < sizeof(dir) ? (size_t)l + 1 : sizeof(dir));
   const char *base = Storage::baseName(dir);
   bool sd = !strncmp(t.path, SD_ROOT "/", strlen(SD_ROOT) + 1);
-  if (!strcmp(base, "music") && (l == (int)strlen(SD_ROOT "/music") || l == (int)strlen(FS_ROOT "/music")))
+  if (!strcmp(dir, SD_ROOT) ||
+      (!strcmp(base, "music") && (l == (int)strlen(SD_ROOT "/music") || l == (int)strlen(FS_ROOT "/music"))))
     strlcpy(out, sd ? "SD card" : "Internal storage", cap);
   else
     strlcpy(out, base, cap);

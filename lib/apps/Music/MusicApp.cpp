@@ -1084,7 +1084,7 @@ private:
   void songInfo(int id) {
     const MusicLib::Track *t = MusicLib::track(id);
     if (!t) return;
-    char d[16], rate[16], kb[24], txt[420];
+    char d[16], rate[16], kb[24], txt[640];
     MusicLib::fmtDuration(t->durMs, d, sizeof(d));
     fmtRate(t->rate, rate, sizeof(rate));
     if (t->size >= 1024 * 1024) snprintf(kb, sizeof(kb), "%.1f MB", t->size / 1048576.0);

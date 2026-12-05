@@ -447,7 +447,7 @@ private:
       // keep both: "name (copy).ext"
       const char *name = entries_[idx].name;
       const char *dot = entries_[idx].isDir ? nullptr : strrchr(name, '.');
-      char alt[96];
+      char alt[sizeof(entries_[0].name) + 8];
       if (dot) snprintf(alt, sizeof(alt), "%.*s (copy)%s", (int)(dot - name), name, dot);
       else snprintf(alt, sizeof(alt), "%s (copy)", name);
       Storage::joinPath(dst, sizeof(dst), dir, alt);

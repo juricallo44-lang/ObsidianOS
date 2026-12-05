@@ -16,14 +16,14 @@
 
 namespace MusicLib {
 
-constexpr int kMaxTracks = 600;
+constexpr int kMaxTracks = 1500;
 constexpr int kMaxPlaylists = 32;
 constexpr int kMaxPlaylistTracks = 300;
 constexpr int kMaxRecent = 30;
 constexpr int kNameLen = 40;
 
 struct Track {
-  char path[160];
+  char path[256];
   char title[72];
   char artist[56];
   char album[56];

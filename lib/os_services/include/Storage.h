@@ -10,7 +10,7 @@
 #define SD_ROOT "/sd"
 
 struct DirEntry {
-  char name[64];
+  char name[256]; // whole long names (FAT allows 255 characters); longer UTF-8 names are skipped
   bool isDir;
   uint32_t size;
   uint32_t mtime;

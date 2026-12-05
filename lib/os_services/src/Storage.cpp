@@ -215,8 +215,8 @@ int listDir(const char *path, DirEntry *out, int max) {
     size_t nl = strlen(e->d_name);
     if (nl >= 4 && !strcmp(e->d_name + nl - 4, ".tmp")) continue;
     DirEntry &de = out[n];
-    strncpy(de.name, e->d_name, sizeof(de.name) - 1);
-    de.name[sizeof(de.name) - 1] = 0;
+    if (nl >= sizeof(de.name)) continue; // a cut name would open nothing
+    memcpy(de.name, e->d_name, nl + 1);
     joinPath(child, sizeof(child), path, e->d_name);
     struct stat st;
     if (stat(child, &st) == 0) {
