@@ -709,6 +709,8 @@ void runVoipTests(); // test_voip.cpp
 void runWeatherTests(); // test_weather.cpp
 void runMediaTests(); // test_media.cpp
 void runJpegTests(); // test_jpeg.cpp
+void runCamTests(); // test_cam.cpp
+void runQrTests(); // test_qr.cpp
 
 static int runAll() {
   UNITY_BEGIN();
@@ -743,6 +745,8 @@ static int runAll() {
   runWeatherTests();
   runMediaTests();
   runJpegTests();
+  runCamTests();
+  runQrTests();
   return UNITY_END();
 }
 

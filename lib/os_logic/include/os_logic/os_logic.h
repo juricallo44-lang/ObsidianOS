@@ -1,6 +1,7 @@
 // Umbrella header for the pure C++17 logic library (no Arduino, no LVGL).
 #pragma once
 #include "os_logic/bits.h"
+#include "os_logic/camproto.h"
 #include "os_logic/expr.h"
 #include "os_logic/game2048.h"
 #include "os_logic/geo.h"
@@ -19,5 +20,6 @@
 #include "os_logic/mp3meta.h"
 #include "os_logic/pjpeg.h"
 #include "os_logic/playqueue.h"
+#include "os_logic/qr.h"
 #include "os_logic/touchcal.h"
 #include "os_logic/weather.h"
