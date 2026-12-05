@@ -14,6 +14,7 @@
 #include "Log.h"
 #include "MessageStores.h"
 #include "Settings.h"
+#include "SipService.h"
 #include "SystemState.h"
 #include "os_logic/misc.h"
 
@@ -647,8 +648,8 @@ void handleSignal(const Hdr &h, const uint8_t *body, size_t len) {
   bool fromPeer = !memcmp(h.src, s_callPeer, 6);
   switch (h.type) {
   case P_RING: {
-    if (s_call != CS::Idle) {
-      if (!fromPeer) sendReliable(h.src, P_DECLINE, nextCtlSeq(), nullptr, 0); // busy
+    if (s_call != CS::Idle || SipService::busy()) { // one call at a time: intercom or SIP
+      if (!fromPeer || s_call == CS::Idle) sendReliable(h.src, P_DECLINE, nextCtlSeq(), nullptr, 0); // busy
       return;
     }
     memcpy(s_callPeer, h.src, 6);

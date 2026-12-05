@@ -25,6 +25,7 @@
 #include "Notifications.h"
 #include "Settings.h"
 #include "Shell.h"
+#include "SipService.h"
 #include "Storage.h"
 #include "Stores.h"
 #include "SystemState.h"
@@ -33,7 +34,7 @@
 #include "board_pins.h"
 
 namespace {
-TaskHandle_t s_tasks[6] = {nullptr};
+TaskHandle_t s_tasks[7] = {nullptr};
 Shell::Config s_shellCfg;
 
 void logChip() {
@@ -124,15 +125,17 @@ void setup() {
   AudioService::begin(set.vol);
   NetService::begin();
   ChatService::begin();
+  SipService::begin();
   // 9. tasks (§4.1); the UI task shows the splash, fades in and plays the chime
   s_shellCfg.apps = AppRegistry::table();
   s_shellCfg.appCount = AppRegistry::count();
   spawn(0, Shell::uiTask, "ui", 16 * 1024, 5, 1, &s_shellCfg);
   spawn(1, NetService::task, "net", 12 * 1024, 3, 0);
-  spawn(2, AudioService::task, "audio", 8 * 1024, 6, 0);
+  spawn(2, AudioService::task, "audio", 12 * 1024, 6, 0); // AEC runs here during SIP calls
   spawn(3, ChatService::task, "chat", 8 * 1024, 4, 0);
   spawn(4, Daemon::task, "daemon", 6 * 1024, 2, 0);
   spawn(5, FsJobs::task, "fsjob", 8 * 1024, 2, 0);
+  spawn(6, SipService::task, "sip", 8 * 1024, 4, 0);
   Log::printf("boot: setup done in %lu ms\n", (unsigned long)millis());
   // 10. the UI task shows the lock screen (or onboarding on first boot)
 }

@@ -42,7 +42,7 @@ const char *const kTeleNames[TCount] = {"Chip",          "Cores",       "CPU",  
                                         "Heap free",     "Heap min",    "Largest block", "LVGL mem", "UI FPS",
                                         "Flush",         "Stacks free", "Uptime",        "Wi-Fi MAC", "IP",
                                         "RSSI",          "Channel",     "TLS",           "Built",    "Libraries"};
-const char *const kTaskNames[] = {"ui", "net", "audio", "chat", "daemon", "fsjob"};
+const char *const kTaskNames[] = {"ui", "net", "audio", "chat", "daemon", "fsjob", "sip"};
 constexpr int kTaskCount = 6;
 constexpr int kTrail = 48;
 constexpr int kTargets = 8;

@@ -38,6 +38,10 @@ enum class EventType : uint16_t {
   AutolockLock,
   Midnight,
   ThemeChanged,
+  SipRegState,    // i0 = SipService::RegState (text: SipService::regStatusText)
+  SipCallState,   // i0 = SipService::CallState (details: SipService::callInfo)
+  SipIncoming,    // payload = SipService::CallInfo* (caller)
+  SipCallEnded,   // payload = SipService::CallEnd*
 };
 
 struct UiEvent {
