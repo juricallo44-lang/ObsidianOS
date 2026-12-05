@@ -10,6 +10,7 @@
 #include <lwip/netdb.h>
 #include <ping/ping_sock.h>
 #include <string.h>
+#include <atomic>
 
 #include "EventBus.h"
 #include "Settings.h"
@@ -99,6 +100,7 @@ void moveUp(int idx) {
 
 // ------------------------------------------------------------------ net task
 namespace {
+std::atomic<uint32_t> s_cancelId{0}; // NetService::cancel target
 enum class WState { Disabled, Idle, Scanning, Connecting, Connected, Backoff };
 WState s_state = WState::Idle;
 bool s_enabled = true;
@@ -333,6 +335,10 @@ void postNet(uint32_t req, int32_t status, int32_t kind, char *payload, size_t l
 }
 
 void doGet(const NetRequest &r) {
+  if (s_cancelId.load() == r.requestId) {
+    postNet(r.requestId, NetService::kErrCancelled, (int32_t)r.kind, nullptr, 0);
+    return;
+  }
   if (!r.url || strncmp(r.url, "http", 4) != 0) {
     postNet(r.requestId, NetService::kErrBadUrl, (int32_t)r.kind, nullptr, 0);
     return;
@@ -383,6 +389,10 @@ void doGet(const NetRequest &r) {
       status = code;
       got = 0;
       for (;;) {
+        if (s_cancelId.load() == r.requestId) {
+          status = NetService::kErrCancelled;
+          break;
+        }
         if (got >= cap) {
           char scratch[64];
           if (esp_http_client_read(c, scratch, sizeof(scratch)) > 0) truncated = true;
@@ -563,7 +573,7 @@ void handle(NetRequest &r) {
     break;
   case NetOp::Ping: doPing(r); break;
   case NetOp::SyncTime: TimeService::syncNow(); break;
-  case NetOp::Cancel: break;
+  case NetOp::Cancel: s_cancelId.store((uint32_t)r.arg); break;
   }
   if (r.url) heap_caps_free(r.url);
 }
@@ -594,6 +604,11 @@ void task(void *) {
     if (xQueueReceive(EventBus::netQueue(), &r, pdMS_TO_TICKS(200)) == pdTRUE) handle(r);
     wifiStep();
   }
+}
+
+void cancel(uint32_t requestId) {
+  // set directly: the net task may be blocked inside this very request
+  if (requestId) s_cancelId.store(requestId);
 }
 
 uint32_t get(const char *url, ParseKind kind, uint32_t maxBytes) {
@@ -689,6 +704,7 @@ const char *errorText(int32_t code) {
   case kErrTimeout: return "Request timed out";
   case kErrNoMem: return "Out of memory";
   case kErrNoWifi: return "No Wi-Fi connection";
+  case kErrCancelled: return "Cancelled";
   case kErrBadUrl: return "Invalid address";
   default: return "Network error";
   }

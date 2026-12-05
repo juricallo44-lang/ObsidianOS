@@ -15,6 +15,7 @@ void task(void *);                   // FreeRTOS entry
 
 // UI-side API (thread-safe, non-blocking)
 uint32_t get(const char *url, ParseKind kind, uint32_t maxBytes = 64 * 1024);
+void cancel(uint32_t requestId);     // abort a queued or running GET (result: kErrCancelled)
 void scan();
 void connect(const char *ssid, const char *pass);
 void disconnect();
@@ -37,6 +38,7 @@ constexpr int32_t kErrTimeout = -3;
 constexpr int32_t kErrNoMem = -4;
 constexpr int32_t kErrNoWifi = -5;
 constexpr int32_t kErrBadUrl = -6;
+constexpr int32_t kErrCancelled = -7;
 const char *errorText(int32_t code);
 } // namespace NetService
 
