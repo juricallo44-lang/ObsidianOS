@@ -4,6 +4,7 @@
 #include <lvgl.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <time.h>
 
 #include "Theme.h"
 #include "Widgets.h"
@@ -22,8 +23,29 @@ bool parseDouble(const char *s, double &out);
 // Unbiased hardware random numbers (esp_random + rejection sampling).
 uint32_t randBelow(uint32_t n);            // [0, n)
 int32_t randRange(int32_t lo, int32_t hi); // inclusive
-// Free a heap object when its widget is deleted.
+// Free a heap object (malloc'd) when its widget is deleted.
 void deleteWith(lv_obj_t *obj, void *heapPtr);
+
+// ---- pickers (bottom sheets). cb runs after the sheet closes.
+using TimeCb = void (*)(void *ud, time_t t);
+// Month calendar; the result keeps the time of day of `initial`.
+void pickDate(const char *title, time_t initial, TimeCb cb, void *ud);
+// Hour + minute rollers; the result keeps the date of `initial`.
+void pickTime(const char *title, time_t initial, bool h24, TimeCb cb, void *ud);
+// Snackbar floating at the bottom of `parent` with an Undo button.
+void undoBar(lv_obj_t *parent, const char *text, Ui::Cb onUndo, void *ud, uint32_t ms = 4000);
+
+// ---- small text / date helpers
+// Local midnight of the day containing t.
+time_t dayStart(time_t t);
+// "2026-12-04" for t (local).
+void isoDate(time_t t, char out[11]);
+// Parse "YYYY-MM-DD" into local midnight. false if invalid.
+bool parseIsoDate(const char *s, time_t &out);
+// Case-insensitive substring search.
+bool containsNoCase(const char *hay, const char *needle);
+// Copy the first line of text (max cap-1 bytes), trimmed.
+void firstLine(const char *text, char *out, size_t cap);
 } // namespace Kit
 
 // Bind an LVGL event to a member function: KIT_EVENT(obj, Class, method, code)

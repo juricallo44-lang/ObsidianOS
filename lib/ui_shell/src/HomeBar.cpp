@@ -19,7 +19,7 @@ bool s_fired = false;
 void goHomeAction() {
   if (Recents::isOpen()) Recents::close();
   if (ControlCenter::isOpen()) ControlCenter::close();
-  if (Ui::modalOpen()) Ui::closeModal();
+  Ui::closeAllModals();
   AppManager::goHome();
 }
 

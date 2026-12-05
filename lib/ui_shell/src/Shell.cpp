@@ -216,7 +216,7 @@ void handle(UiEvent &ev) {
     } else if (!s_locked && !s_callBypass && !Overlays::active() && !Onboarding::active()) {
       if (Recents::isOpen()) Recents::close();
       if (ControlCenter::isOpen()) ControlCenter::close();
-      if (Ui::modalOpen()) Ui::closeModal();
+      Ui::closeAllModals();
       Keyboard::hide();
       AppManager::goHome();
     }
@@ -380,7 +380,7 @@ void lockNow() {
   if (s_locked && LockScreen::visible()) return;
   if (Recents::isOpen()) Recents::close();
   if (ControlCenter::isOpen()) ControlCenter::close();
-  if (Ui::modalOpen()) Ui::closeModal();
+  Ui::closeAllModals();
   Keyboard::hide();
   AppManager::pauseCurrent();
   s_locked = true;

@@ -26,6 +26,10 @@ AppBase *createBreatheApp();
 AppBase *createCoinApp();
 AppBase *createRandomApp();
 AppBase *createMultiplyApp();
+AppBase *createNotesApp();
+AppBase *createTasksApp();
+AppBase *createShoppingApp();
+AppBase *createJournalApp();
 
 #define OS_FACTORY_Phone nullptr
 #define OS_FACTORY_Messages nullptr
@@ -33,17 +37,17 @@ AppBase *createMultiplyApp();
 #define OS_FACTORY_News nullptr
 #define OS_FACTORY_Clock nullptr
 #define OS_FACTORY_Calculator (&createCalculatorApp)
-#define OS_FACTORY_Notes nullptr
+#define OS_FACTORY_Notes (&createNotesApp)
 #define OS_FACTORY_Files nullptr
 #define OS_FACTORY_Calendar nullptr
 #define OS_FACTORY_Contacts nullptr
 #define OS_FACTORY_Mail nullptr
 #define OS_FACTORY_Browser nullptr
 #define OS_FACTORY_Maps nullptr
-#define OS_FACTORY_Tasks nullptr
+#define OS_FACTORY_Tasks (&createTasksApp)
 #define OS_FACTORY_Reminders nullptr
-#define OS_FACTORY_Journal nullptr
-#define OS_FACTORY_Shopping nullptr
+#define OS_FACTORY_Journal (&createJournalApp)
+#define OS_FACTORY_Shopping (&createShoppingApp)
 #define OS_FACTORY_Habits nullptr
 #define OS_FACTORY_Water nullptr
 #define OS_FACTORY_Breathe (&createBreatheApp)

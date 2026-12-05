@@ -96,6 +96,7 @@ void prompt(const char *title, const char *initial, const char *okText, TextCb o
 void actionSheet(const char *title, const char *const *items, int count, IndexCb cb, void *ud);
 void info(const char *title, const char *text);           // OK-only message box
 void closeModal();                                         // close the top modal (if any)
+void closeAllModals();                                     // close every modal (home, lock, app teardown)
 bool modalOpen();
 lv_obj_t *sheet(const char *title, lv_coord_t height);     // generic bottom sheet; returns content column
 } // namespace Ui

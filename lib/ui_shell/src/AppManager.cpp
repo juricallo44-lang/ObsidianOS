@@ -102,6 +102,7 @@ void takeSnapshot(Slot &s) {
 
 void pauseSlot(int i, bool snapshot) {
   Slot &s = s_slots[i];
+  if (i == s_cur) Ui::closeAllModals(); // modal callbacks point into the app being paused
   if (snapshot) takeSnapshot(s);
   s.app->onPause();
   lv_obj_add_flag(s.root, LV_OBJ_FLAG_HIDDEN);
@@ -109,6 +110,7 @@ void pauseSlot(int i, bool snapshot) {
 
 void destroySlot(int i) {
   Slot s = s_slots[i];
+  if (i == s_cur) Ui::closeAllModals();
   s.app->onDestroy();
   for (auto &r : s_reqs)
     if (r.app == s.app) r = Req{0, nullptr};

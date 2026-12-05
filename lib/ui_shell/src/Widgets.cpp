@@ -64,7 +64,7 @@ void styleBtn(lv_obj_t *b, bool accent) {
 }
 
 // ---------------------------------------------------------------- modal stack
-constexpr int kModalMax = 4;
+constexpr int kModalMax = 8;
 lv_obj_t *s_modals[kModalMax];
 int s_modalCount = 0;
 
@@ -78,12 +78,24 @@ void modalDeleted(lv_event_t *e) {
     }
 }
 
+// Remove a modal from the stack and delete it on the next LVGL cycle. A modal
+// that is no longer on the stack is already being deleted: never twice.
+void dismissModal(lv_obj_t *ov) {
+  for (int i = 0; i < s_modalCount; ++i)
+    if (s_modals[i] == ov) {
+      for (int j = i; j < s_modalCount - 1; ++j) s_modals[j] = s_modals[j + 1];
+      --s_modalCount;
+      lv_obj_del_async(ov);
+      return;
+    }
+}
+
 void overlayClicked(lv_event_t *e) {
   if (lv_event_get_target(e) != lv_event_get_current_target(e)) return;
   lv_obj_t *ov = lv_event_get_current_target(e);
   if (lv_obj_has_flag(ov, LV_OBJ_FLAG_USER_1)) { // dismissable by tapping outside
     Keyboard::hide();
-    lv_obj_del_async(ov);
+    dismissModal(ov);
   }
 }
 
@@ -97,7 +109,8 @@ lv_obj_t *overlay(bool dismissable) {
   if (dismissable) lv_obj_add_flag(ov, LV_OBJ_FLAG_USER_1);
   lv_obj_add_event_cb(ov, overlayClicked, LV_EVENT_CLICKED, nullptr);
   lv_obj_add_event_cb(ov, modalDeleted, LV_EVENT_DELETE, nullptr);
-  if (s_modalCount < kModalMax) s_modals[s_modalCount++] = ov;
+  if (s_modalCount == kModalMax) dismissModal(s_modals[0]); // keep the stack bounded
+  s_modals[s_modalCount++] = ov;
   lv_obj_move_foreground(ov);
   return ov;
 }
@@ -145,14 +158,14 @@ ModalCtx *modalCtx(lv_obj_t *ov) {
 void modalCancel(lv_event_t *e) {
   ModalCtx *c = static_cast<ModalCtx *>(lv_event_get_user_data(e));
   Keyboard::hide();
-  lv_obj_del_async(c->ov);
+  dismissModal(c->ov);
 }
 
 void confirmOk(lv_event_t *e) {
   ModalCtx *c = static_cast<ModalCtx *>(lv_event_get_user_data(e));
   Ui::Cb cb = c->ok;
   void *ud = c->ud;
-  lv_obj_del_async(c->ov);
+  dismissModal(c->ov);
   if (cb) cb(ud);
 }
 
@@ -163,7 +176,7 @@ void promptOk(lv_event_t *e) {
   Ui::TextCb cb = c->okText;
   void *ud = c->ud;
   Keyboard::hide();
-  lv_obj_del_async(c->ov);
+  dismissModal(c->ov);
   if (cb) cb(ud, buf);
 }
 
@@ -172,7 +185,7 @@ void sheetPick(lv_event_t *e) {
   int idx = (int)(intptr_t)lv_obj_get_user_data(lv_event_get_current_target(e));
   Ui::IndexCb cb = c->pick;
   void *ud = c->ud;
-  lv_obj_del_async(c->ov);
+  dismissModal(c->ov);
   if (cb) cb(ud, idx);
 }
 
@@ -889,9 +902,11 @@ void info(const char *title, const char *text) {
 void closeModal() {
   if (!s_modalCount) return;
   Keyboard::hide();
-  lv_obj_t *top = s_modals[s_modalCount - 1];
-  --s_modalCount;
-  lv_obj_del_async(top);
+  dismissModal(s_modals[s_modalCount - 1]);
+}
+
+void closeAllModals() {
+  while (s_modalCount) closeModal();
 }
 
 bool modalOpen() { return s_modalCount > 0; }
