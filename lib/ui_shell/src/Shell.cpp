@@ -23,9 +23,11 @@
 #include "Onboarding.h"
 #include "Overlays.h"
 #include "Settings.h"
+#include "Stores.h"
 #include "StatusBar.h"
 #include "SystemState.h"
 #include "Theme.h"
+#include "TimeService.h"
 #include "Toast.h"
 #include "VectorIcons.h"
 #include "Widgets.h"
@@ -175,6 +177,12 @@ void notifyMissedCall(const uint8_t *mac) {
     else macToStr(mac, name);
   }
   NotificationCenter::post("Phone", "Missed call", name);
+  CallEntry e{};
+  strlcpy(e.name, name, sizeof(e.name));
+  if (mac) memcpy(e.mac, mac, 6);
+  e.type = CallType::Missed;
+  e.ts = TimeService::now();
+  CallLog::add(e);
 }
 
 // ---------------------------------------------------------------- event routing

@@ -5,6 +5,7 @@
 #include <freertos/semphr.h>
 #include <string.h>
 
+#include "MessageStores.h"
 #include "Settings.h"
 #include "Storage.h"
 #include "SystemState.h"
@@ -389,3 +390,76 @@ void rollover() {
   saveWater();
 }
 } // namespace WaterLog
+
+// ------------------------------------------------------------------ call log
+
+namespace {
+constexpr const char *kCallLogPath = FS_ROOT "/calllog.json";
+
+void entryToJson(const CallEntry &e, JsonObject o) {
+  o["n"] = e.number;
+  o["nm"] = e.name;
+  char hex[13];
+  macToHex(e.mac, hex);
+  o["m"] = hex;
+  o["ty"] = (uint8_t)e.type;
+  o["s"] = e.simulated;
+  o["ts"] = (int64_t)e.ts;
+  o["d"] = e.durationSec;
+}
+
+void entryFromJson(JsonObject o, CallEntry &e) {
+  e = CallEntry{};
+  strlcpy(e.number, o["n"] | "", sizeof(e.number));
+  strlcpy(e.name, o["nm"] | "", sizeof(e.name));
+  const char *hex = o["m"] | "";
+  if (!parseMacStr(hex, e.mac)) memset(e.mac, 0, sizeof(e.mac));
+  uint8_t ty = o["ty"] | 0;
+  e.type = ty > 2 ? CallType::Incoming : (CallType)ty;
+  e.simulated = o["s"] | false;
+  e.ts = (time_t)(o["ts"] | (int64_t)0);
+  e.durationSec = o["d"] | 0u;
+}
+} // namespace
+
+namespace CallLog {
+void add(const CallEntry &e) {
+  JsonDocument old(Json::psram());
+  Storage::loadJson(kCallLogPath, old);
+  JsonDocument doc(Json::psram());
+  JsonArray arr = doc["items"].to<JsonArray>();
+  entryToJson(e, arr.add<JsonObject>());
+  int n = 1;
+  for (JsonObject o : old["items"].as<JsonArray>()) {
+    if (n++ >= kMax) break;
+    arr.add(o);
+  }
+  Storage::saveJson(kCallLogPath, doc);
+}
+
+int list(CallEntry *out, int max) {
+  JsonDocument doc(Json::psram());
+  Storage::loadJson(kCallLogPath, doc);
+  int n = 0;
+  for (JsonObject o : doc["items"].as<JsonArray>()) {
+    if (n >= max) break;
+    entryFromJson(o, out[n++]);
+  }
+  return n;
+}
+
+bool removeAt(int idx) {
+  JsonDocument doc(Json::psram());
+  if (!Storage::loadJson(kCallLogPath, doc)) return false;
+  JsonArray arr = doc["items"].as<JsonArray>();
+  if (idx < 0 || idx >= (int)arr.size()) return false;
+  arr.remove((size_t)idx);
+  return Storage::saveJson(kCallLogPath, doc);
+}
+
+bool clear() {
+  JsonDocument doc(Json::psram());
+  doc["items"].to<JsonArray>();
+  return Storage::saveJson(kCallLogPath, doc);
+}
+} // namespace CallLog

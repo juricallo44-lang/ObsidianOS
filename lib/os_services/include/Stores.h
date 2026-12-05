@@ -65,3 +65,24 @@ int entries(time_t *times, uint32_t *amounts, int max); // today's log
 int history(Day *out, int max);      // last days, oldest first, includes today
 void rollover();                     // called at midnight / on load
 } // namespace WaterLog
+
+// Phone call log: /littlefs/calllog.json, newest first, max 100 entries.
+// UI task only (Phone app and the shell's missed-call handler).
+enum class CallType : uint8_t { Incoming = 0, Outgoing = 1, Missed = 2 };
+struct CallEntry {
+  char number[24];  // dialled number ("" for intercom peers)
+  char name[40];    // contact / peer name at the time of the call
+  uint8_t mac[6];   // intercom peer (all zero = none)
+  CallType type;
+  bool simulated;   // no real audio path (no cellular modem)
+  time_t ts;
+  uint32_t durationSec;
+};
+
+namespace CallLog {
+constexpr int kMax = 100;
+void add(const CallEntry &e);
+int list(CallEntry *out, int max);   // newest first
+bool removeAt(int idx);
+bool clear();
+} // namespace CallLog
