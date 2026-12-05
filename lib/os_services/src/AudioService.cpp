@@ -15,11 +15,14 @@
 #include "SipService.h"
 #include "Storage.h"
 #include "SystemState.h"
+#include "os_logic/eq.h"
 #include "os_logic/media.h"
 #include "os_logic/misc.h"
+#include "os_logic/mp3meta.h"
 
 extern "C" {
 #include "esp_aec.h"
+#include "mp3dec.h"
 }
 
 namespace {
@@ -206,7 +209,7 @@ void renderFx(int16_t *buf, int frames) {
 }
 
 // ---------------------------------------------------------------- main sources
-enum class Main { None, Wav, Chip, Pattern, Record, Monitor, Call, Sip };
+enum class Main { None, Wav, Chip, Pattern, Record, Monitor, Call, Sip, Mp3 };
 Main s_main = Main::None;
 bool s_paused = false;
 
@@ -286,6 +289,203 @@ int renderWav(int16_t *buf, int frames) {
   uint32_t byteRate = s_wi.rate * (uint32_t)frameBytes;
   if (byteRate) s_posMs = (uint32_t)((uint64_t)s_wavPlayed * 1000 / byteRate);
   return n;
+}
+
+// ---------------------------------------------------------------- music equalizer and format
+oslogic::Equalizer s_eq;
+oslogic::EqSettings s_eqSet = oslogic::eqDefaults();
+uint32_t s_eqRate = 0;
+volatile uint32_t s_fmtRate = 0, s_fmtBitrate = 0;
+volatile uint8_t s_fmtCh = 0, s_fmtBits = 0;
+volatile bool s_fmtMp3 = false, s_fmtVbr = false;
+
+void eqForRate(uint32_t rate) {
+  s_eqRate = rate;
+  s_eq.configure(s_eqSet, rate);
+}
+
+// ---------------------------------------------------------------- MP3 (libhelix)
+constexpr size_t kMp3In = 8 * 1024;
+FILE *s_mp3 = nullptr;
+HMP3Decoder s_hmp3 = nullptr;
+oslogic::Mp3Info s_mi = {};
+uint8_t *s_mIn = nullptr;     // input window
+uint8_t *s_mPtr = nullptr;    // next byte to decode inside s_mIn
+int s_mLen = 0;               // bytes left from s_mPtr
+uint32_t s_mFilePos = 0;      // next file offset to read
+uint32_t s_mEnd = 0;          // end of the audio data
+int16_t *s_mPcm = nullptr;    // one decoded frame, stereo
+int s_mPcmN = 0, s_mPcmR = 0; // frames in s_mPcm / frames already played
+uint64_t s_mPlayed = 0;       // frames played since s_mBaseMs
+uint32_t s_mBaseMs = 0;
+uint32_t s_mRate = 44100;
+bool s_mDone = false;
+
+size_t fileReadAt(void *ctx, uint32_t off, uint8_t *buf, size_t len) {
+  FILE *f = static_cast<FILE *>(ctx);
+  FsLock l;
+  if (fseek(f, (long)off, SEEK_SET) != 0) return 0;
+  return fread(buf, 1, len, f);
+}
+
+void mp3Close() {
+  if (s_mp3) {
+    FsLock l;
+    fclose(s_mp3);
+  }
+  s_mp3 = nullptr;
+  if (s_hmp3) MP3FreeDecoder(s_hmp3);
+  s_hmp3 = nullptr;
+  if (s_mIn) heap_caps_free(s_mIn);
+  if (s_mPcm) heap_caps_free(s_mPcm);
+  s_mIn = nullptr;
+  s_mPcm = nullptr;
+}
+
+void mp3SeekTo(uint32_t off, uint32_t ms) {
+  s_mFilePos = off;
+  s_mPtr = s_mIn;
+  s_mLen = 0;
+  s_mPcmN = s_mPcmR = 0;
+  s_mPlayed = 0;
+  s_mBaseMs = ms;
+  s_posMs = ms;
+  s_mDone = false;
+  s_eq.reset();
+}
+
+// Tops up the input window; false when no more file data.
+bool mp3Fill() {
+  if (s_mFilePos >= s_mEnd) return false;
+  if (s_mLen > 0 && s_mPtr != s_mIn) memmove(s_mIn, s_mPtr, (size_t)s_mLen);
+  s_mPtr = s_mIn;
+  size_t room = kMp3In - (size_t)s_mLen;
+  if (room > s_mEnd - s_mFilePos) room = s_mEnd - s_mFilePos;
+  if (room == 0) return true;
+  size_t got;
+  {
+    FsLock l;
+    fseek(s_mp3, (long)s_mFilePos, SEEK_SET);
+    got = fread(s_mIn + s_mLen, 1, room, s_mp3);
+  }
+  if (got == 0) {
+    s_mFilePos = s_mEnd;
+    return false;
+  }
+  s_mLen += (int)got;
+  s_mFilePos += (uint32_t)got;
+  return true;
+}
+
+// Decodes the next frame into s_mPcm; false at the end of the file.
+bool mp3NextFrame() {
+  int errors = 0;
+  s_mPcmN = s_mPcmR = 0;
+  for (int guard = 0; guard < 64; ++guard) {
+    if (s_mLen < 2048) mp3Fill();
+    if (s_mLen < 4) return false;
+    int off = MP3FindSyncWord(s_mPtr, s_mLen);
+    if (off < 0) {
+      s_mPtr += s_mLen - 3; // keep a possible partial sync word
+      s_mLen = 3;
+      if (!mp3Fill()) return false;
+      continue;
+    }
+    s_mPtr += off;
+    s_mLen -= off;
+    int err = MP3Decode(s_hmp3, &s_mPtr, &s_mLen, s_mPcm, 0);
+    if (err == ERR_MP3_NONE) {
+      MP3FrameInfo fi;
+      MP3GetLastFrameInfo(s_hmp3, &fi);
+      int ch = fi.nChans > 0 ? fi.nChans : 1;
+      int frames = fi.outputSamps / ch;
+      if (frames <= 0) continue;
+      if (ch == 1)
+        for (int i = frames - 1; i >= 0; --i) s_mPcm[i * 2] = s_mPcm[i * 2 + 1] = s_mPcm[i];
+      if ((uint32_t)fi.samprate != s_mRate && fi.samprate > 0) {
+        s_mRate = (uint32_t)fi.samprate;
+        AudioHal::setRate(s_mRate);
+        eqForRate(s_mRate);
+        s_fmtRate = s_mRate;
+      }
+      s_mPcmN = frames;
+      s_mPcmR = 0;
+      return true;
+    }
+    if (err == ERR_MP3_INDATA_UNDERFLOW) {
+      if (!mp3Fill()) return false;
+      continue;
+    }
+    if (err == ERR_MP3_MAINDATA_UNDERFLOW) continue; // bit reservoir refills after a seek
+    // damaged frame: step past this sync word
+    if (s_mLen > 0) {
+      ++s_mPtr;
+      --s_mLen;
+    }
+    if (++errors > 32) return false;
+  }
+  return true; // nothing decoded this round, try again next chunk
+}
+
+// returns frames produced (0 = end)
+int renderMp3(int16_t *buf, int frames) {
+  int n = 0;
+  while (n < frames) {
+    if (s_mPcmR >= s_mPcmN) {
+      if (!mp3NextFrame()) {
+        s_mDone = true;
+        break;
+      }
+      if (s_mPcmN == 0) break;
+    }
+    int take = s_mPcmN - s_mPcmR;
+    if (take > frames - n) take = frames - n;
+    memcpy(buf + n * 2, s_mPcm + s_mPcmR * 2, (size_t)take * 4);
+    s_mPcmR += take;
+    n += take;
+  }
+  s_mPlayed += (uint64_t)n;
+  s_posMs = s_mBaseMs + (uint32_t)(s_mPlayed * 1000 / (s_mRate ? s_mRate : 44100));
+  return n;
+}
+
+bool mp3Open(const char *path, uint32_t startMs) {
+  uint32_t size = 0;
+  {
+    FsLock l;
+    s_mp3 = fopen(path, "rb");
+    if (s_mp3 && fseek(s_mp3, 0, SEEK_END) == 0) size = (uint32_t)ftell(s_mp3);
+  }
+  if (!s_mp3) return false;
+  uint8_t h[10];
+  uint32_t from = 0;
+  if (fileReadAt(s_mp3, 0, h, sizeof(h)) == sizeof(h) && !memcmp(h, "ID3", 3))
+    from = 10 + ((uint32_t)(h[6] & 0x7F) << 21 | (uint32_t)(h[7] & 0x7F) << 14 | (uint32_t)(h[8] & 0x7F) << 7 |
+                 (uint32_t)(h[9] & 0x7F));
+  if (!oslogic::probeMp3(fileReadAt, s_mp3, size, from, s_mi) || s_mi.first.layer != 3) {
+    mp3Close();
+    return false;
+  }
+  s_hmp3 = MP3InitDecoder();
+  s_mIn = static_cast<uint8_t *>(heap_caps_malloc(kMp3In, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+  if (!s_mIn) s_mIn = static_cast<uint8_t *>(heap_caps_malloc(kMp3In, MALLOC_CAP_SPIRAM));
+  s_mPcm = static_cast<int16_t *>(heap_caps_malloc(1152 * 2 * sizeof(int16_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+  if (!s_hmp3 || !s_mIn || !s_mPcm) {
+    mp3Close();
+    return false;
+  }
+  s_mEnd = s_mi.audioStart + s_mi.audioBytes;
+  s_mRate = s_mi.first.rate;
+  if (startMs >= s_mi.durationMs) startMs = 0;
+  mp3SeekTo(startMs ? oslogic::mp3SeekOffset(s_mi, startMs) : s_mi.audioStart, startMs);
+  s_durMs = s_mi.durationMs;
+  s_fmtRate = s_mRate;
+  s_fmtBitrate = s_mi.avgBitrate;
+  s_fmtCh = s_mi.first.channels;
+  s_fmtBits = 16;
+  s_fmtMp3 = true;
+  s_fmtVbr = s_mi.vbr;
+  return true;
 }
 
 void wavSeekBytes(uint32_t off) {
@@ -655,10 +855,19 @@ void sipUplink() {
 // ---------------------------------------------------------------- command handling
 void setMain(Main m) {
   if (s_main == Main::Wav && m != Main::Wav) wavClose();
+  if (s_main == Main::Mp3 && m != Main::Mp3) mp3Close();
   if (s_main == Main::Record && m != Main::Record) stopRecordInternal(true);
   s_main = m;
   s_paused = false;
-  bool music = (m == Main::Wav || m == Main::Chip || m == Main::Pattern);
+  bool music = (m == Main::Wav || m == Main::Chip || m == Main::Pattern || m == Main::Mp3);
+  if (m != Main::Wav && m != Main::Mp3) {
+    s_fmtRate = 0;
+    s_fmtBitrate = 0;
+    s_fmtCh = 0;
+    s_fmtBits = 0;
+    s_fmtMp3 = false;
+    s_fmtVbr = false;
+  }
   SystemState::update([music](SystemStateData &d) { d.musicPlaying = music; });
   if (m == Main::None) {
     s_posMs = 0;
@@ -719,9 +928,49 @@ void handle(AudioCmd &c) {
     s_durMs = (uint32_t)((uint64_t)s_wi.dataBytes * 1000 / (s_wi.rate * frameBytes));
     AudioHal::setRate(s_wi.rate);
     setMain(Main::Wav);
+    eqForRate(s_wi.rate);
+    s_eq.reset();
+    s_fmtRate = s_wi.rate;
+    s_fmtCh = (uint8_t)s_wi.channels;
+    s_fmtBits = (uint8_t)s_wi.bits;
+    s_fmtBitrate = s_wi.rate * s_wi.channels * s_wi.bits;
+    s_fmtMp3 = s_fmtVbr = false;
     postState(AudioPlayState::Playing);
     break;
   }
+  case AudioOp::PlayMp3: {
+    setMain(Main::None);
+    const char *path = static_cast<const char *>(c.ptr);
+    if (!path || !mp3Open(path, c.i > 0 ? (uint32_t)c.i : 0)) {
+      postState(AudioPlayState::Error);
+      break;
+    }
+    AudioHal::setRate(s_mRate);
+    eqForRate(s_mRate);
+    s_main = Main::Mp3; // setMain would reset the format fields set by mp3Open
+    s_paused = false;
+    SystemState::update([](SystemStateData &d) { d.musicPlaying = true; });
+    postState(AudioPlayState::Playing);
+    break;
+  }
+  case AudioOp::SetEq:
+    if (c.ptr) {
+      memcpy(&s_eqSet, c.ptr, sizeof(s_eqSet));
+      oslogic::eqSanitize(s_eqSet);
+      eqForRate(s_eqRate ? s_eqRate : 44100);
+    }
+    break;
+  case AudioOp::SeekMs:
+    if (s_main == Main::Mp3) {
+      uint32_t ms = c.i > 0 ? (uint32_t)c.i : 0;
+      if (ms >= s_mi.durationMs) ms = s_mi.durationMs ? s_mi.durationMs - 1 : 0;
+      mp3SeekTo(oslogic::mp3SeekOffset(s_mi, ms), ms);
+    } else if (s_main == Main::Wav && s_durMs) {
+      uint32_t ms = c.i > 0 ? (uint32_t)c.i : 0;
+      wavSeekBytes((uint32_t)((uint64_t)s_wi.dataBytes * ms / s_durMs));
+      s_eq.reset();
+    }
+    break;
   case AudioOp::Chiptune:
     setMain(Main::None);
     AudioHal::setRate(kChipRate);
@@ -789,7 +1038,7 @@ void handle(AudioCmd &c) {
     }
     break;
   case AudioOp::Pause:
-    if (s_main == Main::Wav || s_main == Main::Chip || s_main == Main::Pattern) {
+    if (s_main == Main::Wav || s_main == Main::Chip || s_main == Main::Pattern || s_main == Main::Mp3) {
       s_paused = true;
       postState(AudioPlayState::Paused);
     }
@@ -802,6 +1051,12 @@ void handle(AudioCmd &c) {
     break;
   case AudioOp::SeekPct:
     if (s_main == Main::Wav) wavSeekBytes((uint32_t)((uint64_t)s_wi.dataBytes * c.u8 / 100));
+    if (s_main == Main::Mp3) {
+      uint32_t ms = (uint32_t)((uint64_t)s_mi.durationMs * c.u8 / 100);
+      if (ms >= s_mi.durationMs) ms = s_mi.durationMs ? s_mi.durationMs - 1 : 0;
+      mp3SeekTo(oslogic::mp3SeekOffset(s_mi, ms), ms);
+    }
+    s_eq.reset();
     break;
   case AudioOp::MicMonitor:
     if (c.u8) {
@@ -929,6 +1184,8 @@ void begin(uint8_t volume) {
   s_volume = volume;
   s_alarmVolume = Settings::get().alarmvol;
   s_ring = static_cast<uint8_t *>(heap_caps_malloc(kRing, MALLOC_CAP_SPIRAM));
+  s_eqSet = savedEq();
+  eqForRate(44100);
   AudioHal::begin(kToneRate);
 }
 
@@ -956,7 +1213,19 @@ void task(void *) {
       if (!s_paused) {
         needOut = true;
         int n = renderWav(s_frame, kChunk);
+        if (n > 0) s_eq.process(s_frame, n);
         if (n == 0 && s_wavRead >= s_wi.dataBytes) {
+          setMain(Main::None);
+          postState(AudioPlayState::Finished);
+        }
+      }
+      break;
+    case Main::Mp3:
+      if (!s_paused) {
+        needOut = true;
+        int n = renderMp3(s_frame, kChunk);
+        if (n > 0) s_eq.process(s_frame, n);
+        if (n == 0 && s_mDone) {
           setMain(Main::None);
           postState(AudioPlayState::Finished);
         }
@@ -1036,6 +1305,53 @@ void playWav(const char *path, uint32_t startByte) {
   c.ptr = EventBus::dupString(path);
   c.i = (int32_t)startByte;
   send(c);
+}
+
+bool isPlayable(const char *path) { return Storage::hasExt(path, "mp3") || Storage::hasExt(path, "wav"); }
+
+void playFile(const char *path, uint32_t startMs) {
+  if (!Storage::hasExt(path, "mp3")) {
+    playWav(path, 0);
+    if (startMs) seekMs(startMs);
+    return;
+  }
+  AudioCmd c = cmd(AudioOp::PlayMp3);
+  c.ptr = EventBus::dupString(path);
+  c.i = (int32_t)startMs;
+  send(c);
+}
+
+void setEq(const oslogic::EqSettings &s) {
+  auto *copy = static_cast<oslogic::EqSettings *>(EventBus::alloc(sizeof(oslogic::EqSettings)));
+  if (!copy) return;
+  *copy = s;
+  AudioCmd c = cmd(AudioOp::SetEq);
+  c.ptr = copy;
+  send(c);
+}
+
+oslogic::EqSettings savedEq() {
+  oslogic::EqSettings s = oslogic::eqDefaults();
+  if (Settings::getBlob("music", "eq", &s, sizeof(s)) != sizeof(s)) s = oslogic::eqDefaults();
+  oslogic::eqSanitize(s);
+  return s;
+}
+
+void seekMs(uint32_t ms) {
+  AudioCmd c = cmd(AudioOp::SeekMs);
+  c.i = (int32_t)ms;
+  send(c);
+}
+
+TrackFormat trackFormat() {
+  TrackFormat f;
+  f.rate = s_fmtRate;
+  f.bitrate = s_fmtBitrate;
+  f.channels = s_fmtCh;
+  f.bits = s_fmtBits;
+  f.mp3 = s_fmtMp3;
+  f.vbr = s_fmtVbr;
+  return f;
 }
 
 void playChiptune(uint8_t track) {
@@ -1140,7 +1456,9 @@ void sipEnd() {
 }
 
 AudioPlayState state() { return s_state; }
-bool mainActive() { return s_main == Main::Wav || s_main == Main::Chip || s_main == Main::Pattern; }
+bool mainActive() {
+  return s_main == Main::Wav || s_main == Main::Chip || s_main == Main::Pattern || s_main == Main::Mp3;
+}
 uint32_t positionMs() { return s_posMs; }
 uint32_t durationMs() { return s_durMs; }
 uint8_t outputLevel() { return s_outLevel; }

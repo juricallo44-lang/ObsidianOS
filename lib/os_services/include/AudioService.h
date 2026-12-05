@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #include "ServiceTypes.h"
+#include "os_logic/eq.h"
 
 namespace AudioService {
 void begin(uint8_t volume);
@@ -16,6 +17,13 @@ void playDtmf(char key, uint16_t ms = 150);
 void playSequence(SoundId id);
 void loopSequence(SoundId id);    // repeats until stop() (alarm)
 void playWav(const char *path, uint32_t startByte = 0);
+// Music file by extension: .mp3 (MPEG-1/2/2.5 layer III, libhelix) or .wav.
+// The music equalizer applies to both.
+void playFile(const char *path, uint32_t startMs = 0);
+bool isPlayable(const char *path);  // .mp3 or .wav name
+void setEq(const oslogic::EqSettings &s); // applied at once; the caller saves it (NVS music/eq)
+oslogic::EqSettings savedEq();             // music/eq from NVS (defaults when unset)
+void seekMs(uint32_t ms);
 void playChiptune(uint8_t track);
 void playPattern(const ChipPattern &p, bool loop);
 void startRecord(const char *path);
@@ -43,6 +51,16 @@ uint8_t outputLevel();            // 0..100
 uint8_t inputLevel();             // 0..100 (mic)
 uint32_t recordedMs();
 uint8_t volume();
+// Format of the music file being played (0s when none).
+struct TrackFormat {
+  uint32_t rate;
+  uint32_t bitrate; // bit/s (average for VBR MP3)
+  uint8_t channels;
+  uint8_t bits;
+  bool mp3;
+  bool vbr;
+};
+TrackFormat trackFormat();
 int chiptuneCount();
 const char *chiptuneName(int idx);
 int8_t patternStep();             // current sequencer step (-1 if not playing)

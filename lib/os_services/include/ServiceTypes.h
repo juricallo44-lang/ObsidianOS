@@ -58,6 +58,9 @@ enum class AudioOp : uint8_t {
   CallEnd,
   SipStart,    // SIP call: 16 kHz full duplex with echo cancellation (SipService media)
   SipEnd,
+  PlayMp3,     // ptr = path; i = start position in ms
+  SetEq,       // ptr = oslogic::EqSettings copy
+  SeekMs,      // i = position in ms (WAV and MP3)
 };
 
 enum class SoundId : uint8_t { Chime = 0, Alarm, Notification, KeyClick, Error, Ringtone, Success, Tick, AlarmSoft, AlarmBeep,
