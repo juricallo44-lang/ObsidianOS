@@ -1615,9 +1615,6 @@ private:
     lv_obj_set_size(viewArea_, w, h - Ui::kHeaderH - kNavH);
     lv_obj_set_scroll_dir(viewArea_, LV_DIR_ALL);
     lv_obj_set_scrollbar_mode(viewArea_, LV_SCROLLBAR_MODE_ACTIVE);
-    viewImg_ = lv_img_create(viewArea_);
-    lv_img_set_size_mode(viewImg_, LV_IMG_SIZE_MODE_REAL); // the object takes the zoomed size, so it scrolls
-    lv_img_set_antialias(viewImg_, true);
 
     lv_obj_t *bot = Ui::row(viewer_, 6);
     lv_obj_set_pos(bot, 0, h - kNavH);
@@ -1660,6 +1657,10 @@ private:
     if (!viewer_) buildViewer();
     viewIdx_ = idx;
     lv_label_set_text(viewTitle_, m.alt[0] ? m.alt : "Picture");
+    // made per opening and deleted on close (LVGL has no warning-free way to clear an image's source)
+    viewImg_ = lv_img_create(viewArea_);
+    lv_img_set_size_mode(viewImg_, LV_IMG_SIZE_MODE_REAL); // the object takes the zoomed size, so it scrolls
+    lv_img_set_antialias(viewImg_, true);
     lv_img_set_src(viewImg_, &m.dsc);
     lv_obj_clear_flag(viewer_, LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_foreground(viewer_);
@@ -1749,7 +1750,8 @@ private:
     viewReq_ = 0;
     WebImage::release(viewJob_);
     viewJob_ = nullptr;
-    if (viewImg_) lv_img_set_src(viewImg_, nullptr);
+    if (viewImg_) lv_obj_del(viewImg_);
+    viewImg_ = nullptr;
     if (viewPx_) {
       lv_img_cache_invalidate_src(&viewDsc_);
       heap_caps_free(viewPx_);

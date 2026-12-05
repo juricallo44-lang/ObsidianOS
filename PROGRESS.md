@@ -56,3 +56,9 @@
 - Fuzzing: 1,200 randomly corrupted or truncated copies of two real photos decode or are rejected without a crash.
 - Verified by build and tests: `pio run -e es3c35p` rc 0 with 0 own warnings (flash 38.9 %); `pio test -e native` 62/62 pass (new: tables and forms, form URL encoding, progressive/baseline/grayscale/restart-marker JPEGs, memory limit, stop, truncated and corrupted files, box spacing, dropped symbols).
 - Not verified on the board: decoding speed of progressive photos on the ESP32-S3, the viewer's zoom and panning by finger, the on-screen keyboard in page search boxes, find-in-page highlighting, and text size switching.
+
+## Browser on the board (ES3C35P, MAC cc:68:c7:8c:83:ac)
+- Flashed the `devtools` build and drove it over serial (screenshots and injected taps).
+- Verified on the board: the on-screen keyboard typed `pizzabulevard.al`; the real page loaded with its title, headings, links and lists; its progressive JPEG photos decoded on the ESP32-S3 and showed in the page; tapping a photo opened the picture viewer, which fetched and showed the sharper 334x500 copy; Fit and 1x zoom work; the "..." menu opens with Find in page, Text size, Share page and Turn pictures off.
+- Fixed: closing the viewer logged two LVGL warnings (`lv_img_set_src` with no source). The viewer's image object is now made when the viewer opens and deleted when it closes.
+- Not verified on the board: 2x zoom and finger panning, Find in page, Text size, a search form, and how long the UI pauses while a page lays out. The log showed a longest UI stall of 4.2 s, but serial screenshot dumps block the UI task in this build, so that number is not a real measurement. The test stopped because the board was in use for Linphone setup.
