@@ -1,0 +1,261 @@
+// Music player logic: equalizer filters and MP3/ID3 metadata.
+#include <math.h>
+#include <string.h>
+#include <unity.h>
+
+#include <vector>
+
+#include "os_logic/eq.h"
+#include "os_logic/mp3meta.h"
+
+using namespace oslogic;
+
+// ---------------------------------------------------------------- equalizer
+static void test_eq_peaking_and_shelves() {
+  Biquad b = biquadPeaking(44100, 1000, 6.0f, 1.0f);
+  TEST_ASSERT_FLOAT_WITHIN(0.05f, 6.0f, biquadResponseDb(b, 1000, 44100));
+  TEST_ASSERT_FLOAT_WITHIN(0.3f, 0.0f, biquadResponseDb(b, 15000, 44100));
+  Biquad cut = biquadPeaking(44100, 400, -9.0f, 1.0f);
+  TEST_ASSERT_FLOAT_WITHIN(0.05f, -9.0f, biquadResponseDb(cut, 400, 44100));
+  Biquad lo = biquadLowShelf(44100, 100, 6.0f);
+  TEST_ASSERT_FLOAT_WITHIN(0.2f, 6.0f, biquadResponseDb(lo, 20, 44100));
+  TEST_ASSERT_FLOAT_WITHIN(0.2f, 0.0f, biquadResponseDb(lo, 5000, 44100));
+  Biquad hi = biquadHighShelf(44100, 8000, 3.0f);
+  TEST_ASSERT_FLOAT_WITHIN(0.3f, 3.0f, biquadResponseDb(hi, 18000, 44100));
+  TEST_ASSERT_FLOAT_WITHIN(0.2f, 0.0f, biquadResponseDb(hi, 200, 44100));
+}
+
+static void test_eq_presets_and_config() {
+  TEST_ASSERT_EQUAL_STRING("Flat", eqPresetName(0));
+  TEST_ASSERT_EQUAL_STRING("Rock", eqPresetName(2));
+  TEST_ASSERT_EQUAL_STRING("Custom", eqPresetName(kEqPresetCount));
+  int8_t g[kEqBands];
+  for (int p = 0; p < kEqPresetCount; ++p) {
+    eqPresetGains(p, g);
+    for (int i = 0; i < kEqBands; ++i) TEST_ASSERT_TRUE(g[i] >= -kEqMaxDb && g[i] <= kEqMaxDb);
+  }
+  EqSettings s = eqDefaults();
+  s.on = 1;
+  Equalizer eq;
+  eq.configure(s, 44100);
+  TEST_ASSERT_FALSE(eq.active()); // flat = bypass
+  s.gain[6] = 12;
+  eq.configure(s, 22050); // 12 kHz is above what a 22 kHz file holds
+  TEST_ASSERT_FALSE(eq.active());
+  s.gain[6] = 0;
+  s.bass = 1;
+  eq.configure(s, 44100);
+  TEST_ASSERT_TRUE(eq.active());
+  // pre-gain keeps the loudest frequency at 0 dB
+  s.preset = 2;
+  eqPresetGains(2, s.gain);
+  s.loudness = 1;
+  eq.configure(s, 48000);
+  float peak = -100;
+  for (float f = 25; f < 20000; f *= 1.05f) {
+    float d = eq.responseDb(f);
+    if (d > peak) peak = d;
+  }
+  TEST_ASSERT_TRUE(peak <= 0.1f);
+  TEST_ASSERT_TRUE(peak > -1.0f);
+  s.gain[0] = 40;
+  s.preset = 99;
+  eqSanitize(s);
+  TEST_ASSERT_EQUAL(kEqMaxDb, s.gain[0]);
+  TEST_ASSERT_EQUAL(kEqPresetCount, s.preset);
+}
+
+static int peakAfterSettle(Equalizer &eq, float freq) {
+  const int n = 8820;
+  std::vector<int16_t> buf(n * 2);
+  for (int i = 0; i < n; ++i) {
+    int16_t v = (int16_t)lrintf(10000.0f * sinf(2.0f * 3.14159265f * freq * i / 44100.0f));
+    buf[i * 2] = buf[i * 2 + 1] = v;
+  }
+  eq.reset();
+  eq.process(buf.data(), n);
+  int peak = 0;
+  for (int i = n / 2; i < n; ++i) {
+    int a = buf[i * 2] < 0 ? -buf[i * 2] : buf[i * 2];
+    if (a > peak) peak = a;
+  }
+  return peak;
+}
+
+static void test_eq_process() {
+  EqSettings s = eqDefaults();
+  s.on = 1;
+  s.gain[3] = 12; // +12 dB at 1 kHz, pre-gain brings it back to 0 dB
+  Equalizer eq;
+  eq.configure(s, 44100);
+  TEST_ASSERT_FLOAT_WITHIN(0.02f, 0.251f, eq.preGain());
+  TEST_ASSERT_INT_WITHIN(400, 10000, peakAfterSettle(eq, 1000));
+  TEST_ASSERT_INT_WITHIN(300, 2512, peakAfterSettle(eq, 60)); // everything else is 12 dB quieter
+}
+
+// ---------------------------------------------------------------- MP3 / ID3
+struct Mem {
+  std::vector<uint8_t> d;
+};
+
+static size_t memRead(void *ctx, uint32_t off, uint8_t *buf, size_t len) {
+  Mem *m = static_cast<Mem *>(ctx);
+  if (off >= m->d.size()) return 0;
+  size_t n = m->d.size() - off < len ? m->d.size() - off : len;
+  memcpy(buf, m->d.data() + off, n);
+  return n;
+}
+
+static void put32(std::vector<uint8_t> &v, uint32_t x) {
+  v.push_back((uint8_t)(x >> 24));
+  v.push_back((uint8_t)(x >> 16));
+  v.push_back((uint8_t)(x >> 8));
+  v.push_back((uint8_t)x);
+}
+
+static void frame23(std::vector<uint8_t> &tag, const char *id, const std::vector<uint8_t> &body) {
+  tag.insert(tag.end(), id, id + 4);
+  put32(tag, (uint32_t)body.size());
+  tag.push_back(0);
+  tag.push_back(0);
+  tag.insert(tag.end(), body.begin(), body.end());
+}
+
+static std::vector<uint8_t> text0(const char *s) {
+  std::vector<uint8_t> b{0};
+  b.insert(b.end(), s, s + strlen(s));
+  return b;
+}
+
+static void test_mp3_header() {
+  const uint8_t h1[4] = {0xFF, 0xFB, 0x90, 0x64};
+  Mp3Frame f;
+  TEST_ASSERT_TRUE(parseMp3Header(h1, f));
+  TEST_ASSERT_EQUAL(1, f.version);
+  TEST_ASSERT_EQUAL(3, f.layer);
+  TEST_ASSERT_EQUAL_UINT32(128000, f.bitrate);
+  TEST_ASSERT_EQUAL_UINT32(44100, f.rate);
+  TEST_ASSERT_EQUAL(2, f.channels);
+  TEST_ASSERT_EQUAL(1152, f.samples);
+  TEST_ASSERT_EQUAL_UINT32(417, f.length);
+  const uint8_t h2[4] = {0xFF, 0xF3, 0x50, 0xC4}; // MPEG-2 layer III, 40 kbps, 22.05 kHz, mono
+  TEST_ASSERT_TRUE(parseMp3Header(h2, f));
+  TEST_ASSERT_EQUAL(2, f.version);
+  TEST_ASSERT_EQUAL_UINT32(40000, f.bitrate);
+  TEST_ASSERT_EQUAL_UINT32(22050, f.rate);
+  TEST_ASSERT_EQUAL(1, f.channels);
+  TEST_ASSERT_EQUAL(576, f.samples);
+  TEST_ASSERT_EQUAL_UINT32(130, f.length);
+  const uint8_t bad[4] = {0xFF, 0xFB, 0xF0, 0x64}; // bitrate index 15
+  TEST_ASSERT_FALSE(parseMp3Header(bad, f));
+}
+
+static void test_id3_and_xing() {
+  Mem m;
+  std::vector<uint8_t> tag;
+  frame23(tag, "TIT2", text0("Hello"));
+  std::vector<uint8_t> artist{1, 0xFF, 0xFE, 'W', 0, 0xF6, 0, 'r', 0, 'l', 0, 'd', 0}; // UTF-16LE "Wörld"
+  frame23(tag, "TPE1", artist);
+  frame23(tag, "TALB", text0("Night Drive"));
+  frame23(tag, "TCON", text0("(17)"));
+  frame23(tag, "TRCK", text0("3/12"));
+  std::vector<uint8_t> apic = text0("image/jpeg");
+  apic.push_back(0);    // mime terminator
+  apic.push_back(3);    // front cover
+  apic.push_back('c');  // description "c"
+  apic.push_back(0);
+  const uint8_t jpg[] = {0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3, 4, 5, 6};
+  apic.insert(apic.end(), jpg, jpg + sizeof(jpg));
+  frame23(tag, "APIC", apic);
+  tag.insert(tag.end(), 10, 0); // padding
+  uint32_t sz = (uint32_t)tag.size();
+  const uint8_t hdr[10] = {'I', 'D', '3', 3, 0, 0, (uint8_t)((sz >> 21) & 0x7F), (uint8_t)((sz >> 14) & 0x7F),
+                           (uint8_t)((sz >> 7) & 0x7F), (uint8_t)(sz & 0x7F)};
+  m.d.assign(hdr, hdr + 10);
+  m.d.insert(m.d.end(), tag.begin(), tag.end());
+  m.d.insert(m.d.end(), 7, 0x00); // junk before the first frame
+  uint32_t audio = (uint32_t)m.d.size();
+  // Xing frame, then 3 audio frames
+  for (int fr = 0; fr < 4; ++fr) {
+    std::vector<uint8_t> f(417, 0);
+    f[0] = 0xFF, f[1] = 0xFB, f[2] = 0x90, f[3] = 0x64;
+    if (fr == 0) {
+      memcpy(&f[36], "Xing", 4);
+      std::vector<uint8_t> x;
+      put32(x, 0x7);
+      put32(x, 1000);
+      put32(x, 417000);
+      for (int i = 0; i < 100; ++i) x.push_back((uint8_t)(i * 2));
+      memcpy(&f[40], x.data(), x.size());
+    }
+    m.d.insert(m.d.end(), f.begin(), f.end());
+  }
+  Id3Info id;
+  TEST_ASSERT_TRUE(readId3(memRead, &m, (uint32_t)m.d.size(), id));
+  TEST_ASSERT_EQUAL_STRING("Hello", id.title);
+  TEST_ASSERT_EQUAL_STRING("W\xC3\xB6rld", id.artist);
+  TEST_ASSERT_EQUAL_STRING("Night Drive", id.album);
+  TEST_ASSERT_EQUAL_STRING("Rock", id.genre);
+  TEST_ASSERT_EQUAL(3, id.track);
+  TEST_ASSERT_EQUAL_UINT32(10 + sz, id.tagSize);
+  TEST_ASSERT_FALSE(id.artPng);
+  TEST_ASSERT_EQUAL_UINT32(sizeof(jpg), id.artLen);
+  TEST_ASSERT_EQUAL_HEX8(0xFF, m.d[id.artOffset]);
+  TEST_ASSERT_EQUAL_HEX8(0xD8, m.d[id.artOffset + 1]);
+
+  Mp3Info mi;
+  TEST_ASSERT_TRUE(probeMp3(memRead, &m, (uint32_t)m.d.size(), id.tagSize, mi));
+  TEST_ASSERT_EQUAL_UINT32(audio, mi.audioStart);
+  TEST_ASSERT_TRUE(mi.vbr);
+  TEST_ASSERT_TRUE(mi.hasToc);
+  TEST_ASSERT_EQUAL_UINT32(1000, mi.frames);
+  TEST_ASSERT_EQUAL_UINT32(26122, mi.durationMs); // 1000 * 1152 / 44100 s
+  TEST_ASSERT_EQUAL_UINT32(417 * 4, mi.audioBytes); // Xing byte count larger than the file: ignored
+  uint32_t mid = mp3SeekOffset(mi, mi.durationMs / 2);
+  TEST_ASSERT_UINT32_WITHIN(3, audio + (uint32_t)(100.0 / 256.0 * mi.audioBytes), mid);
+  TEST_ASSERT_EQUAL_UINT32(audio, mp3SeekOffset(mi, 0));
+}
+
+static void test_id3v1_only() {
+  Mem m;
+  m.d.assign(2000, 0);
+  for (int fr = 0; fr < 4; ++fr) { // CBR frames at 100
+    uint8_t *p = &m.d[100 + fr * 417];
+    p[0] = 0xFF, p[1] = 0xFB, p[2] = 0x90, p[3] = 0x64;
+  }
+  uint8_t t[128] = {0};
+  memcpy(t, "TAG", 3);
+  memcpy(t + 3, "Old Song", 8);
+  memcpy(t + 33, "Someone   ", 10);
+  memcpy(t + 93, "1999", 4);
+  t[126] = 5;
+  t[127] = 13; // Pop
+  m.d.insert(m.d.end(), t, t + 128);
+  Id3Info id;
+  TEST_ASSERT_TRUE(readId3(memRead, &m, (uint32_t)m.d.size(), id));
+  TEST_ASSERT_EQUAL_STRING("Old Song", id.title);
+  TEST_ASSERT_EQUAL_STRING("Someone", id.artist);
+  TEST_ASSERT_EQUAL_STRING("Pop", id.genre);
+  TEST_ASSERT_EQUAL(1999, id.year);
+  TEST_ASSERT_EQUAL(5, id.track);
+  TEST_ASSERT_EQUAL_UINT32(0, id.tagSize);
+  Mp3Info mi;
+  TEST_ASSERT_TRUE(probeMp3(memRead, &m, (uint32_t)m.d.size(), 0, mi));
+  TEST_ASSERT_EQUAL_UINT32(100, mi.audioStart);
+  TEST_ASSERT_FALSE(mi.vbr);
+  TEST_ASSERT_EQUAL_UINT32(2000 - 100, mi.audioBytes); // the ID3v1 tag is not audio
+  TEST_ASSERT_EQUAL_UINT32((2000 - 100) * 8000u / 128000u, mi.durationMs);
+  Mem empty;
+  empty.d.assign(500, 0x11);
+  TEST_ASSERT_FALSE(readId3(memRead, &empty, 500, id));
+  TEST_ASSERT_FALSE(probeMp3(memRead, &empty, 500, 0, mi));
+}
+
+void runMediaTests() {
+  RUN_TEST(test_eq_peaking_and_shelves);
+  RUN_TEST(test_eq_presets_and_config);
+  RUN_TEST(test_eq_process);
+  RUN_TEST(test_mp3_header);
+  RUN_TEST(test_id3_and_xing);
+  RUN_TEST(test_id3v1_only);
+}

@@ -15,4 +15,6 @@
 #include "os_logic/t9.h"
 #include "os_logic/timeutil.h"
 #include "os_logic/units.h"
+#include "os_logic/eq.h"
+#include "os_logic/mp3meta.h"
 #include "os_logic/weather.h"
