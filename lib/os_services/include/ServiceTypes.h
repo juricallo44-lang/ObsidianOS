@@ -56,10 +56,12 @@ enum class AudioOp : uint8_t {
   CallTalk,    // u8 = 1 talking (PTT down) / 0 listening
   CallFrame,   // ptr = 160 bytes mu-law, received from a peer
   CallEnd,
+  SipStart,    // SIP call: 16 kHz full duplex with echo cancellation (SipService media)
+  SipEnd,
 };
 
 enum class SoundId : uint8_t { Chime = 0, Alarm, Notification, KeyClick, Error, Ringtone, Success, Tick, AlarmSoft, AlarmBeep,
-                               AlarmBell, CueIn, CueOut, Count };
+                               AlarmBell, CueIn, CueOut, Ringback, Count };
 
 enum class AudioPlayState : int32_t { Idle = 0, Playing, Paused, Recording, Finished, Error, InCall };
 

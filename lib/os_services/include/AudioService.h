@@ -32,6 +32,8 @@ void callStart();
 void callTalk(bool talking);
 void callFrame(const uint8_t *mulaw160);
 void callEnd();
+void sipStart();                  // SIP call audio (SipService media), 16 kHz full duplex + AEC
+void sipEnd();
 
 AudioPlayState state();
 bool mainActive();                // WAV / chiptune / pattern playing or paused
