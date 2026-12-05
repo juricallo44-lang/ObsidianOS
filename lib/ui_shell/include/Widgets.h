@@ -96,6 +96,8 @@ void prompt(const char *title, const char *initial, const char *okText, TextCb o
             InputKind kind = InputKind::Text);
 void actionSheet(const char *title, const char *const *items, int count, IndexCb cb, void *ud);
 void info(const char *title, const char *text);           // OK-only message box
+// Two answers, no outside tap. cb idx: 1 yes, 0 no, -1 closed unanswered (home, lock, app teardown)
+void choice(const char *title, const char *text, const char *yesText, const char *noText, IndexCb cb, void *ud);
 void closeModal();                                         // close the top modal (if any)
 void closeAllModals();                                     // close every modal (home, lock, app teardown)
 bool modalOpen();

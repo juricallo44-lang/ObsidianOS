@@ -54,6 +54,7 @@ enum class Type : uint8_t {
 constexpr uint8_t kCapQvga = 1;  // 320x240
 constexpr uint8_t kCapQqvga = 2; // 160x120
 constexpr uint8_t kCapJpeg = 4;
+constexpr uint8_t kCapPairing = 8; // the node accepts new pairings now
 
 enum class Res : uint8_t { Qvga = 0, Qqvga = 1 };
 inline int resWidth(Res r) { return r == Res::Qqvga ? 160 : 320; }

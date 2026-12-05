@@ -23,6 +23,7 @@ lv_obj_t *s_wifiBox = nullptr;
 lv_obj_t *s_media = nullptr; // note glyph while music plays, REC while recording
 lv_obj_t *s_timer = nullptr; // countdown while the Clock timer runs
 lv_obj_t *s_call = nullptr;  // handset while an internet (SIP) call rings or runs
+lv_obj_t *s_cam = nullptr;   // camera while a camera node is connected
 uint32_t s_lastTimer = 0xFFFFFFFFu;
 lv_obj_t *s_batt = nullptr;
 lv_obj_t *s_pct = nullptr;
@@ -64,7 +65,7 @@ void update(bool force) {
   }
   int flags = (d.alarmEnabled ? 1 : 0) | (((d.netBusy || !d.timeSynced) && d.wifiConnected) || d.wifiConnecting ? 2 : 0) |
               (d.sdMounted ? 4 : 0) | (d.dnd ? 8 : 0) | (d.musicPlaying ? 16 : 0) | (d.recording ? 32 : 0) |
-              (SipService::busy() ? 64 : 0);
+              (SipService::busy() ? 64 : 0) | (d.camConnected ? 128 : 0);
   if (force || flags != s_lastFlags) {
     s_lastFlags = flags;
     if (flags & 1) lv_obj_clear_flag(s_alarm, LV_OBJ_FLAG_HIDDEN);
@@ -82,6 +83,8 @@ void update(bool force) {
     }
     if (flags & 64) lv_obj_clear_flag(s_call, LV_OBJ_FLAG_HIDDEN);
     else lv_obj_add_flag(s_call, LV_OBJ_FLAG_HIDDEN);
+    if (flags & 128) lv_obj_clear_flag(s_cam, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(s_cam, LV_OBJ_FLAG_HIDDEN);
     lv_label_set_text(s_alarm, (flags & 8) ? LV_SYMBOL_BELL " " LV_SYMBOL_MUTE : LV_SYMBOL_BELL);
     if ((flags & 8) && !(flags & 1)) {
       lv_label_set_text(s_alarm, LV_SYMBOL_MUTE);
@@ -197,6 +200,11 @@ void begin() {
   lv_obj_set_style_text_font(s_call, Theme::font12(), 0);
   lv_label_set_text(s_call, LV_SYMBOL_CALL);
   lv_obj_add_flag(s_call, LV_OBJ_FLAG_HIDDEN);
+  s_cam = lv_label_create(right);
+  lv_obj_set_style_text_font(s_cam, Theme::font12(), 0);
+  lv_obj_add_style(s_cam, Theme::muted(), 0);
+  lv_label_set_text(s_cam, LV_SYMBOL_VIDEO);
+  lv_obj_add_flag(s_cam, LV_OBJ_FLAG_HIDDEN);
   s_media = lv_label_create(right);
   lv_obj_set_style_text_font(s_media, Theme::font12(), 0);
   lv_label_set_text(s_media, LV_SYMBOL_AUDIO);

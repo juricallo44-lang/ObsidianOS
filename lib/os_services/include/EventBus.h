@@ -42,6 +42,11 @@ enum class EventType : uint16_t {
   SipCallState,   // i0 = SipService::CallState (details: SipService::callInfo)
   SipIncoming,    // payload = SipService::CallInfo* (caller)
   SipCallEnded,   // payload = SipService::CallEnd*
+  CamState,       // camera link state changed (CameraLink::state(), CameraLink::nodes())
+  CamFrame,       // i0 = frame buffer index, i1 = width | height << 16; call CameraLink::frameShown(i0)
+  CamQr,          // payload = char* decoded QR text
+  CamPairPrompt,  // payload = CameraLink::PairPrompt*
+  CamSnapshot,    // i0 = 1 saved / 0 failed; payload = CameraLink::Snapshot* (null on failure)
 };
 
 struct UiEvent {

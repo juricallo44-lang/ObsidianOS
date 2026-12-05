@@ -10,6 +10,7 @@
 #include "AudioService.h"
 #include "Battery.h"
 #include "Buttons.h"
+#include "CameraLink.h"
 #include "ChatService.h"
 #include "Daemon.h"
 #include "Display.h"
@@ -35,7 +36,7 @@
 #include "os_logic/touchcal.h"
 
 namespace {
-TaskHandle_t s_tasks[7] = {nullptr};
+TaskHandle_t s_tasks[8] = {nullptr};
 Shell::Config s_shellCfg;
 
 void logChip() {
@@ -134,6 +135,7 @@ void setup() {
   AudioService::begin(set.vol);
   NetService::begin();
   ChatService::begin();
+  CameraLink::begin();
   SipService::begin();
   // 9. tasks (§4.1); the UI task shows the splash, fades in and plays the chime
   s_shellCfg.apps = AppRegistry::table();
@@ -145,6 +147,7 @@ void setup() {
   spawn(4, Daemon::task, "daemon", 6 * 1024, 2, 0);
   spawn(5, FsJobs::task, "fsjob", 8 * 1024, 2, 0);
   spawn(6, SipService::task, "sip", 8 * 1024, 4, 0);
+  spawn(7, CameraLink::task, "cam", 8 * 1024, 3, 0);
   Log::printf("boot: setup done in %lu ms\n", (unsigned long)millis());
   // 10. the UI task shows the lock screen (or onboarding on first boot)
 }

@@ -289,6 +289,7 @@ void sendHello() {
   memcpy(h.name, g_name, sizeof(h.name));
   memcpy(h.mac, g_mac, 6);
   h.caps = g_cameraOk ? (kCapQvga | kCapQqvga | kCapJpeg) : 0;
+  if (g_nTrusted < kMaxTrusted && (g_nTrusted == 0 || (int32_t)(g_pairOpenUntil - millis()) > 0)) h.caps |= kCapPairing;
   h.busy = g_streaming ? 1 : 0;
   uint8_t pkt[kEspNowMax];
   send(kBcast, pkt, encodeHello(h, pkt, sizeof(pkt)));

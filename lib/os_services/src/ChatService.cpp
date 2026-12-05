@@ -3,13 +3,13 @@
 #include <Arduino.h>
 #include <WiFi.h>
 #include <esp_heap_caps.h>
-#include <esp_now.h>
 #include <esp_wifi.h>
 #include <fcntl.h>
 #include <lwip/sockets.h>
 #include <string.h>
 
 #include "AudioService.h"
+#include "EspNowHub.h"
 #include "EventBus.h"
 #include "Log.h"
 #include "MessageStores.h"
@@ -70,14 +70,6 @@ struct __attribute__((packed)) MailAckBody {
 
 const uint8_t kBcast[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
 
-// esp_now_send_cb_t changed its first parameter in IDF 5.5 (wifi_tx_info_t*);
-// derive it from the typedef so either signature compiles.
-template <typename T> struct SendCbTraits;
-template <typename A> struct SendCbTraits<void (*)(A, esp_now_send_status_t)> {
-  using Arg = A;
-};
-using SendCbArg = SendCbTraits<esp_now_send_cb_t>::Arg;
-
 struct RxItem {
   uint8_t *data;
   uint16_t len;
@@ -88,7 +80,7 @@ QueueHandle_t s_rx = nullptr;
 SemaphoreHandle_t s_peerMutex = nullptr;
 bool s_espnow = false;
 uint8_t s_mac[6] = {0};
-volatile uint32_t s_sent = 0, s_recv = 0, s_retried = 0, s_macFail = 0;
+volatile uint32_t s_sent = 0, s_recv = 0, s_retried = 0;
 
 // ---------------------------------------------------------------- peers
 constexpr int kMaxPeers = 16;
@@ -207,31 +199,11 @@ bool udpSend(uint32_t ip, uint16_t port, const uint8_t *pkt, size_t len) {
 }
 
 // ---------------------------------------------------------------- raw transmit
-void ensureEspNowPeer(const uint8_t mac[6]) {
-  if (esp_now_is_peer_exist(mac)) return;
-  esp_now_peer_num_t num = {};
-  if (esp_now_get_peer_num(&num) == ESP_OK && num.total_num >= ESP_NOW_MAX_TOTAL_PEER_NUM - 1) {
-    esp_now_peer_info_t it = {};
-    if (esp_now_fetch_peer(true, &it) == ESP_OK) {
-      // keep the broadcast peer; drop the first unicast one
-      while (macIsBroadcast(it.peer_addr) && esp_now_fetch_peer(false, &it) == ESP_OK) {
-      }
-      if (!macIsBroadcast(it.peer_addr)) esp_now_del_peer(it.peer_addr);
-    }
-  }
-  esp_now_peer_info_t pi = {};
-  memcpy(pi.peer_addr, mac, 6);
-  pi.channel = 0; // follow the current home channel
-  pi.ifidx = WIFI_IF_STA;
-  pi.encrypt = false;
-  esp_now_add_peer(&pi);
-}
-
 bool txRaw(const uint8_t mac[6], const uint8_t *pkt, size_t len, uint16_t port) {
   ++s_sent;
   if (macIsBroadcast(mac)) {
     bool ok = false;
-    if (s_espnow && len <= kEspNowMax) ok = esp_now_send(kBcast, pkt, len) == ESP_OK;
+    if (s_espnow && len <= kEspNowMax) ok = EspNowHub::send(kBcast, pkt, len);
     if (s_udpUp) ok = udpSend(htonl(INADDR_BROADCAST), port, pkt, len) || ok;
     return ok;
   }
@@ -240,8 +212,7 @@ bool txRaw(const uint8_t mac[6], const uint8_t *pkt, size_t len, uint16_t port) 
     if (udpSend(p.ip, port, pkt, len)) return true;
   }
   if (!s_espnow || len > kEspNowMax) return false;
-  ensureEspNowPeer(mac);
-  return esp_now_send(mac, pkt, len) == ESP_OK;
+  return EspNowHub::send(mac, pkt, len); // the hub adds the peer (and evicts an old one)
 }
 
 bool viaUdp(const uint8_t mac[6]) {
@@ -765,9 +736,6 @@ void onRecv(const esp_now_recv_info_t *info, const uint8_t *data, int len) {
   if (xQueueSend(s_rx, &it, 0) != pdTRUE) heap_caps_free(it.data);
 }
 
-void onSent(SendCbArg, esp_now_send_status_t status) {
-  if (status != ESP_NOW_SEND_SUCCESS) ++s_macFail;
-}
 
 // ---------------------------------------------------------------- TX commands from other tasks
 void handleTx(ChatTx &t) {
@@ -857,18 +825,11 @@ void begin() {
   s_rx = xQueueCreate(24, sizeof(RxItem));
   s_peerMutex = xSemaphoreCreateMutex();
   esp_wifi_get_mac(WIFI_IF_STA, s_mac);
-  if (esp_now_init() != ESP_OK) {
-    Log::printf("chat: esp_now_init failed\n");
+  // the hub hands over packets that start with kMagic (little-endian: 0x53 0x4F)
+  if (!EspNowHub::begin() || !EspNowHub::addHandler(0x53, 0x4F, &onRecv, nullptr)) {
+    Log::printf("chat: ESP-NOW unavailable\n");
     return;
   }
-  esp_now_register_recv_cb(&onRecv);
-  esp_now_register_send_cb(&onSent);
-  esp_now_peer_info_t pi = {};
-  memcpy(pi.peer_addr, kBcast, 6);
-  pi.channel = 0;
-  pi.ifidx = WIFI_IF_STA;
-  pi.encrypt = false;
-  esp_now_add_peer(&pi);
   s_espnow = true;
   char m[18];
   macToStr(s_mac, m);

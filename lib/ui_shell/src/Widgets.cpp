@@ -930,6 +930,49 @@ void info(const char *title, const char *text) {
   dialogButton(btns, "OK", true, modalCancel, c);
 }
 
+namespace {
+struct ChoiceCtx {
+  Ui::IndexCb cb;
+  void *ud;
+  lv_obj_t *ov;
+  bool answered;
+};
+
+void choiceAnswer(lv_event_t *e, int idx) {
+  ChoiceCtx *c = static_cast<ChoiceCtx *>(lv_event_get_user_data(e));
+  if (c->answered) return;
+  c->answered = true;
+  Ui::IndexCb cb = c->cb;
+  void *ud = c->ud;
+  dismissModal(c->ov);
+  if (cb) cb(ud, idx);
+}
+void choiceYes(lv_event_t *e) { choiceAnswer(e, 1); }
+void choiceNo(lv_event_t *e) { choiceAnswer(e, 0); }
+
+void choiceDeleted(lv_event_t *e) {
+  ChoiceCtx *c = static_cast<ChoiceCtx *>(lv_event_get_user_data(e));
+  if (!c->answered && c->cb) c->cb(c->ud, -1);
+  lv_mem_free(c);
+}
+} // namespace
+
+void choice(const char *title, const char *text, const char *yesText, const char *noText, IndexCb cb, void *ud) {
+  lv_obj_t *ov = overlay(false);
+  ChoiceCtx *c = static_cast<ChoiceCtx *>(lv_mem_alloc(sizeof(ChoiceCtx)));
+  if (!c) {
+    dismissModal(ov);
+    return;
+  }
+  *c = ChoiceCtx{cb, ud, ov, false};
+  lv_obj_add_event_cb(ov, choiceDeleted, LV_EVENT_DELETE, c);
+  lv_obj_t *box = dialogBox(ov, title);
+  if (text) labelWrap(box, text, Theme::muted());
+  lv_obj_t *btns = row(box, 10);
+  dialogButton(btns, noText ? noText : "No", false, choiceNo, c);
+  dialogButton(btns, yesText ? yesText : "Yes", true, choiceYes, c);
+}
+
 void closeModal() {
   if (!s_modalCount) return;
   Keyboard::hide();

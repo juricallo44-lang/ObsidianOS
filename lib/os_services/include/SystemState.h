@@ -29,6 +29,7 @@ struct SystemStateData {
   bool timerRunning = false;
   bool dnd = false;
   uint32_t peersOnline = 0;
+  bool camConnected = false; // a paired camera node is linked
 };
 
 namespace SystemState {

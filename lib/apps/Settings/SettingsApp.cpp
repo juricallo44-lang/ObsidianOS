@@ -9,6 +9,7 @@
 #include "AppKit.h"
 #include "AppManager.h"
 #include "AudioService.h"
+#include "CameraLink.h"
 #include "ChatService.h"
 #include "Display.h"
 #include "LedService.h"
@@ -27,7 +28,7 @@
 #include "os_logic/timeutil.h"
 
 namespace {
-enum class Page : uint8_t { Main, Wifi, Display, Sound, Security, Time, Led, Profile, Storage, Reset };
+enum class Page : uint8_t { Main, Wifi, Display, Sound, Security, Time, Led, Profile, Camera, Storage, Reset };
 constexpr int kScanMax = 20;
 const uint16_t kAutolock[] = {30, 60, 120, 300, 0};
 constexpr int kAutolockCount = 5;
@@ -41,6 +42,7 @@ const char *pageTitle(Page p) {
   case Page::Time: return "Date & time";
   case Page::Led: return "LED";
   case Page::Profile: return "Profile";
+  case Page::Camera: return "Camera";
   case Page::Storage: return "Storage";
   case Page::Reset: return "Reset";
   default: return "Settings";
@@ -98,7 +100,9 @@ public:
   }
 
   void onResume() override {
-    if (page_ == Page::Main || page_ == Page::Wifi || page_ == Page::Storage || page_ == Page::Time) go(page_);
+    if (page_ == Page::Main || page_ == Page::Wifi || page_ == Page::Storage || page_ == Page::Time ||
+        page_ == Page::Camera)
+      go(page_);
   }
 
   void onPause() override {
@@ -156,6 +160,9 @@ public:
     case EventType::TimeSynced:
       if (page_ == Page::Time) timeText();
       break;
+    case EventType::CamState:
+      if (page_ == Page::Camera) go(Page::Camera);
+      break;
     default: break;
     }
   }
@@ -168,6 +175,7 @@ private:
 
   static Page pageFromIntent(const Intent &in) {
     if (intentIs(in, "page") && strcmp(in.str, "wifi") == 0) return Page::Wifi;
+    if (intentIs(in, "page") && strcmp(in.str, "camera") == 0) return Page::Camera;
     return Page::Main;
   }
 
@@ -194,6 +202,7 @@ private:
     case Page::Time: buildTime(); break;
     case Page::Led: buildLed(); break;
     case Page::Profile: buildProfile(); break;
+    case Page::Camera: buildCamera(); break;
     case Page::Storage: buildStorage(); break;
     case Page::Reset: buildReset(); break;
     default: buildMain(); break;
@@ -252,6 +261,16 @@ private:
     navRow(body_, "Date & time", IconId::Clock, nullptr, s.tzName, Page::Time);
     navRow(body_, "LED", IconId::Flashlight, nullptr, s.ledOn ? "On" : "Off", Page::Led);
     navRow(body_, "Profile", IconId::Person, nullptr, s.nick, Page::Profile);
+    {
+      CameraLink::NodeInfo nodes[CameraLink::kMaxTrusted];
+      int n = CameraLink::nodes(nodes, CameraLink::kMaxTrusted), paired = 0;
+      for (int i = 0; i < n; ++i) paired += nodes[i].trusted ? 1 : 0;
+      char camSub[40];
+      if (st.camConnected) strlcpy(camSub, "Camera node connected", sizeof(camSub));
+      else if (paired) snprintf(camSub, sizeof(camSub), "%d paired node%s", paired, paired == 1 ? "" : "s");
+      else strlcpy(camSub, "No camera nodes", sizeof(camSub));
+      navRow(body_, "Camera", IconId::Camera, nullptr, camSub, Page::Camera);
+    }
     navRow(body_, "Storage", IconId::Files, nullptr, Storage::sdMounted() ? "Internal + SD card" : "Internal",
            Page::Storage);
     navRow(body_, "Reset", IconId::Count, LV_SYMBOL_WARNING, "Settings or user data", Page::Reset);
@@ -877,6 +896,90 @@ private:
     go(Page::Profile);
   }
 
+  // ------------------------------------------------------------ Camera nodes
+  void buildCamera() {
+    Ui::labelWrap(body_,
+                  "Camera nodes are ESP32-S3 boards with an OV7670 camera. Pair one from the Camera app, or allow "
+                  "it when it asks to connect.",
+                  Theme::small());
+    CameraLink::NodeInfo all[CameraLink::kMaxNodes];
+    int n = CameraLink::nodes(all, CameraLink::kMaxNodes);
+    camN_ = 0;
+    for (int i = 0; i < n && camN_ < CameraLink::kMaxTrusted; ++i)
+      if (all[i].trusted) camNodes_[camN_++] = all[i];
+    Ui::sectionTitle(body_, "Paired nodes");
+    if (!camN_) {
+      Ui::emptyState(body_, IconId::Camera, "No camera nodes paired yet");
+    } else {
+      lv_obj_t *list = Ui::card(body_);
+      lv_obj_set_flex_flow(list, LV_FLEX_FLOW_COLUMN);
+      lv_obj_set_style_pad_row(list, 0, 0);
+      for (int i = 0; i < camN_; ++i) {
+        const CameraLink::NodeInfo &nd = camNodes_[i];
+        char sub[48];
+        if (nd.linked) snprintf(sub, sizeof(sub), "Connected, %d dBm", (int)nd.rssi);
+        else if (nd.nearby) strlcpy(sub, "In range", sizeof(sub));
+        else strlcpy(sub, "Not in range", sizeof(sub));
+        if (nd.preferred) strlcat(sub, " - used by Camera", sizeof(sub));
+        Ui::RowOpts o;
+        o.icon = IconId::Camera;
+        o.subtitle = sub;
+        o.chevron = true;
+        camCtx_[i] = {this, i};
+        Ui::listRow(list, nd.alias[0] ? nd.alias : nd.name, o,
+                    [](void *ud) {
+                      Ctx *c = static_cast<Ctx *>(ud);
+                      c->self->camNodeMenu(c->idx);
+                    },
+                    &camCtx_[i]);
+      }
+    }
+    lv_obj_t *b = Ui::button(body_, "Open Camera", true, [](void *) { AppManager::launch(AppId::Camera); }, nullptr);
+    lv_obj_set_width(b, lv_pct(100));
+  }
+
+  void camNodeMenu(int idx) {
+    if (idx < 0 || idx >= camN_) return;
+    camSel_ = idx;
+    static const char *const kItems[] = {"Use in Camera", "Rename", "Forget"};
+    const CameraLink::NodeInfo &nd = camNodes_[idx];
+    Ui::actionSheet(nd.alias[0] ? nd.alias : nd.name, kItems, 3,
+                    [](void *ud, int pick) { static_cast<SettingsApp *>(ud)->camNodeAction(pick); }, this);
+  }
+
+  void camNodeAction(int pick) {
+    if (camSel_ < 0 || camSel_ >= camN_) return;
+    const CameraLink::NodeInfo &nd = camNodes_[camSel_];
+    if (pick == 0) {
+      CameraLink::connect(nd.mac);
+      Toast::info("The Camera app will use this node");
+      go(Page::Camera);
+    } else if (pick == 1) {
+      Ui::prompt("Rename camera node", nd.alias[0] ? nd.alias : nd.name, "Save",
+                 [](void *ud, const char *text) {
+                   SettingsApp *self = static_cast<SettingsApp *>(ud);
+                   char clean[17];
+                   oslogic::sanitizeText(text, clean, sizeof(clean));
+                   CameraLink::rename(self->camNodes_[self->camSel_].mac, clean);
+                   Toast::success(clean[0] ? "Name saved" : "Name reset");
+                   self->go(Page::Camera);
+                 },
+                 this);
+    } else if (pick == 2) {
+      char text[96];
+      snprintf(text, sizeof(text), "%s is removed from this device and needs to be paired again.",
+               nd.alias[0] ? nd.alias : nd.name);
+      Ui::confirm("Forget camera node?", text, "Forget",
+                  [](void *ud) {
+                    SettingsApp *self = static_cast<SettingsApp *>(ud);
+                    CameraLink::forget(self->camNodes_[self->camSel_].mac);
+                    Toast::info("Camera node forgotten");
+                    self->go(Page::Camera);
+                  },
+                  this, true);
+    }
+  }
+
   // ------------------------------------------------------------ Storage
   void usageCard(const char *name, const char *root) {
     FsUsage u = Storage::usage(root);
@@ -1027,6 +1130,9 @@ private:
   Ctx navCtx_[12];
   int navN_ = 0;
   Ctx ledCtx_[3];
+  CameraLink::NodeInfo camNodes_[CameraLink::kMaxTrusted];
+  Ctx camCtx_[CameraLink::kMaxTrusted];
+  int camN_ = 0, camSel_ = -1;
   int savedSel_ = 0;
   char joinSsid_[33] = {0};
   uint32_t pingReq_ = 0;

@@ -1,0 +1,1073 @@
+#include "CameraLink.h"
+
+#include <Arduino.h>
+#include <atomic>
+#include <esp_heap_caps.h>
+#include <freertos/queue.h>
+#include <freertos/semphr.h>
+#include <jpeg_decoder.h>
+#include <string.h>
+#include <time.h>
+
+#include "CamCrypto.h"
+#include "EspNowHub.h"
+#include "EventBus.h"
+#include "Log.h"
+#include "Settings.h"
+#include "Storage.h"
+#include "SystemState.h"
+#include "os_logic/camproto.h"
+#include "os_logic/qr.h"
+
+using namespace oslogic::cam;
+using CameraLink::NodeInfo;
+using CameraLink::State;
+
+namespace {
+constexpr const char *kNs = "camlink";
+constexpr uint32_t kNearbyMs = 10000;
+constexpr uint32_t kSearchMs = 8000;     // "Searching..." before "No camera node found"
+constexpr uint32_t kHereGapMs = 150;     // at most one reply per node per dwell
+constexpr uint32_t kStartRetryMs = 1000;
+constexpr uint32_t kBusyRetryMs = 3000;
+constexpr uint32_t kPairRetryMs = 600;
+constexpr int kPairTries = 8;
+constexpr uint32_t kStallMs = 150;       // a stream frame with no chunk for this long is dropped
+constexpr uint32_t kResendGapMs = 300;   // snapshot: ask for missing chunks this often
+constexpr uint32_t kSnapTimeoutMs = 12000;
+constexpr uint32_t kFrameStaleMs = 3000; // "Connected" needs a frame in the last 3 s
+constexpr uint8_t kStreamQuality = 0;    // 0 = the node's default
+constexpr int kRxDepth = 48;
+constexpr size_t kJpegWork = 3200;       // TJpgDec work area (JD_FASTDECODE 0)
+const uint8_t kBcast[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+
+struct Stored {
+  uint8_t mac[6];
+  uint8_t key[kKeyLen];
+  char name[kNameLen + 1];
+  char alias[kNameLen + 1];
+};
+
+struct Node {
+  uint8_t mac[6];
+  char name[kNameLen + 1];
+  int8_t rssi;
+  uint8_t channel;
+  uint8_t caps;
+  bool busy;
+  bool linked;
+  bool prompted; // the pairing prompt was shown this boot
+  uint32_t lastHeard;
+  uint32_t lastLinked;
+  uint32_t lastHere;
+  uint32_t lastBeat;
+  // from its heartbeats
+  uint8_t state, fps, quality, res, flags;
+};
+
+struct Rx {
+  uint8_t mac[6];
+  uint8_t unicast;
+  int8_t rssi;
+  uint8_t len;
+  uint8_t data[kEspNowMax];
+};
+
+enum class Op : uint8_t { View, Res, Flip, Qr, Snap, Connect, PairReply, Forget, Rename };
+struct UiCmd {
+  Op op;
+  uint8_t mac[6];
+  uint8_t a, b;
+  char text[kNameLen + 1];
+};
+
+// ---- shared with the UI (s_mx)
+SemaphoreHandle_t s_mx = nullptr;
+Stored s_trusted[CameraLink::kMaxTrusted];
+int s_nTrusted = 0;
+Node s_nodes[CameraLink::kMaxNodes];
+int s_nNodes = 0;
+uint8_t s_pref[6] = {0};
+bool s_havePref = false;
+int s_active = -1; // node index the viewfinder uses
+std::atomic<uint8_t> s_state{(uint8_t)State::Idle};
+CameraLink::Stats s_stats = {};
+bool s_vflip = false, s_mirror = false, s_qqvga = false;
+
+// ---- task only
+QueueHandle_t s_rx = nullptr;
+QueueHandle_t s_cmd = nullptr;
+uint8_t s_mac[6] = {0};
+bool s_ok = false;
+bool s_viewing = false;
+uint32_t s_viewStart = 0;
+bool s_qr = false;
+bool s_streamOn = false; // the active node accepted Start
+bool s_busy = false;
+uint32_t s_lastStartTx = 0;
+uint16_t s_seq = 0;
+uint16_t s_startSeq = 0, s_snapSeq = 0;
+uint32_t s_lastFrameAt = 0;
+
+struct Pairing {
+  bool active = false;
+  uint8_t mac[6];
+  char name[kNameLen + 1];
+  uint8_t priv[32];
+  uint8_t pub[32];
+  int tries = 0;
+  uint32_t lastTx = 0;
+} s_pair;
+
+// frames
+FrameAssembler s_asm;
+uint8_t *s_asmBuf = nullptr;
+uint32_t s_lastChunkAt = 0;
+uint32_t s_lastResendAt = 0;
+uint16_t *s_fb[2] = {nullptr, nullptr};
+std::atomic<int> s_shown{0};
+std::atomic<bool> s_uiPending{false};
+uint8_t *s_jpegWork = nullptr;
+uint32_t s_framesShown = 0, s_fpsWindowStart = 0, s_dropped = 0;
+bool s_snapPending = false;
+uint32_t s_snapStarted = 0;
+
+// QR
+uint8_t *s_gray = nullptr;
+uint8_t *s_qrWork = nullptr;
+size_t s_qrWorkLen = 0;
+uint32_t s_qrFrame = 0;
+char s_lastQr[96] = {0};
+uint32_t s_lastQrAt = 0;
+
+// forgotten nodes: the peer is removed after the Forget packet had time to leave
+uint8_t s_dropPeer[6];
+uint32_t s_dropPeerAt = 0;
+
+bool macEq(const uint8_t *a, const uint8_t *b) { return memcmp(a, b, 6) == 0; }
+
+void lock() { xSemaphoreTake(s_mx, portMAX_DELAY); }
+void unlock() { xSemaphoreGive(s_mx); }
+
+// ------------------------------------------------------------ storage (call with s_mx held)
+int trustedIndex(const uint8_t *mac) {
+  for (int i = 0; i < s_nTrusted; ++i)
+    if (macEq(s_trusted[i].mac, mac)) return i;
+  return -1;
+}
+
+void saveTrusted() {
+  Settings::setInt(kNs, "n", s_nTrusted);
+  Settings::setBlob(kNs, "nodes", s_trusted, sizeof(s_trusted));
+  if (s_havePref) Settings::setBlob(kNs, "pref", s_pref, 6);
+  else Settings::remove(kNs, "pref");
+}
+
+void loadTrusted() {
+  s_nTrusted = Settings::getInt(kNs, "n", 0);
+  if (s_nTrusted < 0 || s_nTrusted > CameraLink::kMaxTrusted ||
+      Settings::getBlob(kNs, "nodes", s_trusted, sizeof(s_trusted)) != sizeof(s_trusted)) {
+    s_nTrusted = 0;
+    memset(s_trusted, 0, sizeof(s_trusted));
+  }
+  for (Stored &t : s_trusted) { // NVS data is not trusted to be terminated
+    t.name[kNameLen] = 0;
+    t.alias[kNameLen] = 0;
+  }
+  s_havePref = Settings::getBlob(kNs, "pref", s_pref, 6) == 6 && trustedIndex(s_pref) >= 0;
+  s_vflip = Settings::getInt(kNs, "vflip", 0) != 0;
+  s_mirror = Settings::getInt(kNs, "mirror", 0) != 0;
+  s_qqvga = Settings::getInt(kNs, "qqvga", 0) != 0;
+}
+
+const char *displayName(const uint8_t *mac, const char *fallback) {
+  int t = trustedIndex(mac);
+  if (t >= 0 && s_trusted[t].alias[0]) return s_trusted[t].alias;
+  if (fallback && fallback[0]) return fallback;
+  if (t >= 0 && s_trusted[t].name[0]) return s_trusted[t].name;
+  return "Camera node";
+}
+
+int nodeIndex(const uint8_t *mac) {
+  for (int i = 0; i < s_nNodes; ++i)
+    if (macEq(s_nodes[i].mac, mac)) return i;
+  return -1;
+}
+
+// call with s_mx held
+int addNode(const uint8_t *mac, uint32_t now) {
+  int i = nodeIndex(mac);
+  if (i >= 0) return i;
+  if (s_nNodes == CameraLink::kMaxNodes) { // replace the longest-silent node that is not in use
+    int old = -1;
+    for (int k = 0; k < s_nNodes; ++k)
+      if (k != s_active && !s_nodes[k].linked && (old < 0 || s_nodes[k].lastHeard < s_nodes[old].lastHeard)) old = k;
+    if (old < 0) return -1;
+    i = old;
+  } else {
+    i = s_nNodes++;
+  }
+  Node &n = s_nodes[i];
+  memset(&n, 0, sizeof(n));
+  memcpy(n.mac, mac, 6);
+  n.lastHeard = now;
+  int t = trustedIndex(mac);
+  if (t >= 0) memcpy(n.name, s_trusted[t].name, sizeof(n.name));
+  return i;
+}
+
+// ------------------------------------------------------------ transmit
+void myNick(char out[kNameLen + 1]) {
+  SysSettings s = Settings::get();
+  memset(out, 0, kNameLen + 1);
+  strlcpy(out, s.nick, kNameLen + 1);
+}
+
+void sendBeat(Node &n, uint32_t now) {
+  Beat b{};
+  b.state = (s_viewing && s_active >= 0 && &s_nodes[s_active] == &n) ? 1 : 0;
+  b.channel = EspNowHub::channel();
+  uint8_t pkt[kEspNowMax];
+  size_t len = encodeBeat(b, pkt, sizeof(pkt));
+  if (len) esp_now_send(n.mac, pkt, len); // an encrypted peer
+  n.lastBeat = now;
+}
+
+void sendCmd(const uint8_t *mac, CmdId id, uint8_t a0, uint8_t a1, uint16_t *seqOut = nullptr) {
+  Cmd c{++s_seq, (uint8_t)id, a0, a1};
+  if (seqOut) *seqOut = c.seq;
+  uint8_t pkt[kEspNowMax];
+  size_t len = encodeCmd(c, pkt, sizeof(pkt));
+  if (len) esp_now_send(mac, pkt, len);
+}
+
+void sendHere(const Node &n) {
+  Here h{};
+  memcpy(h.target, n.mac, 6);
+  memcpy(h.mac, s_mac, 6);
+  myNick(h.nick);
+  h.channel = EspNowHub::channel();
+  h.trusted = trustedIndex(n.mac) >= 0 ? 1 : 0;
+  uint8_t pkt[kEspNowMax];
+  size_t len = encodeHere(h, pkt, sizeof(pkt));
+  if (len) EspNowHub::send(kBcast, pkt, len);
+}
+
+void sendFrameAck(const uint8_t *mac, uint16_t id, bool ok, bool slow, uint32_t busyMs) {
+  FrameAck a{id, (uint8_t)(ok ? 1 : 0), (uint8_t)(slow ? AckHint::SlowDown : AckHint::None),
+             (uint16_t)(busyMs > 0xFFFF ? 0xFFFF : busyMs)};
+  uint8_t pkt[kEspNowMax];
+  size_t len = encodeFrameAck(a, pkt, sizeof(pkt));
+  if (len) esp_now_send(mac, pkt, len);
+}
+
+void sendPairReq() {
+  PairReq p{};
+  memcpy(p.target, s_pair.mac, 6);
+  memcpy(p.mac, s_mac, 6);
+  myNick(p.nick);
+  memcpy(p.pub, s_pair.pub, kPubLen);
+  uint8_t pkt[kEspNowMax];
+  size_t len = encodePairReq(p, pkt, sizeof(pkt));
+  if (len) EspNowHub::send(kBcast, pkt, len);
+  s_pair.lastTx = millis();
+  ++s_pair.tries;
+}
+
+// ------------------------------------------------------------ state
+void publish(bool force) {
+  static uint8_t lastState = 0xFF;
+  static uint32_t lastSig = 0;
+  uint32_t now = millis();
+  State st = State::Idle;
+  bool anyLinked = false;
+  uint32_t sig = 0;
+  lock();
+  for (int i = 0; i < s_nNodes; ++i) {
+    const Node &n = s_nodes[i];
+    bool nearby = now - n.lastHeard < kNearbyMs;
+    anyLinked |= n.linked;
+    sig = sig * 31 + (uint32_t)(n.mac[5] | (nearby << 8) | (n.linked << 9) | (n.busy << 10) | ((n.caps & kCapPairing) << 8));
+  }
+  sig = sig * 31 + (uint32_t)s_nTrusted * 7 + (uint32_t)(s_active + 1);
+  if (!s_viewing) st = State::Idle;
+  else if (s_pair.active) st = State::Pairing;
+  else if (s_active >= 0 && s_busy) st = State::Busy;
+  else if (s_active >= 0 && s_streamOn && s_lastFrameAt && now - s_lastFrameAt < kFrameStaleMs) st = State::Connected;
+  else if (s_active >= 0 || anyLinked) st = State::Connecting;
+  else {
+    bool trustedNearby = false;
+    for (int i = 0; i < s_nNodes; ++i)
+      trustedNearby |= trustedIndex(s_nodes[i].mac) >= 0 && now - s_nodes[i].lastHeard < kNearbyMs;
+    st = trustedNearby ? State::Connecting : now - s_viewStart < kSearchMs ? State::Searching : State::NoNodes;
+  }
+  unlock();
+  s_state = (uint8_t)st;
+  SystemState::update([anyLinked](SystemStateData &d) { d.camConnected = anyLinked; });
+  if (force || (uint8_t)st != lastState || sig != lastSig) {
+    lastState = (uint8_t)st;
+    lastSig = sig;
+    EventBus::postUi(EventType::CamState, (int32_t)st);
+  }
+}
+
+void chooseActive() {
+  // the preferred node if it is linked, otherwise any linked paired node
+  int pick = -1;
+  lock();
+  for (int i = 0; i < s_nNodes; ++i) {
+    if (!s_nodes[i].linked || trustedIndex(s_nodes[i].mac) < 0) continue;
+    if (s_havePref && macEq(s_nodes[i].mac, s_pref)) {
+      pick = i;
+      break;
+    }
+    if (pick < 0) pick = i;
+  }
+  if (pick != s_active) {
+    s_active = pick;
+    s_streamOn = false;
+    s_busy = false;
+    s_lastStartTx = 0;
+    s_asm.reset();
+  }
+  unlock();
+}
+
+void stopStream() {
+  if (s_active >= 0 && s_streamOn) sendCmd(s_nodes[s_active].mac, CmdId::Stop, 0, 0);
+  s_streamOn = false;
+  s_busy = false;
+  s_snapPending = false;
+  s_asm.reset();
+}
+
+// ------------------------------------------------------------ frames
+bool decodeTo(const uint8_t *jpg, size_t len, uint8_t *out, size_t cap, esp_jpeg_image_scale_t scale, int &w, int &h) {
+  esp_jpeg_image_cfg_t cfg = {};
+  cfg.indata = const_cast<uint8_t *>(jpg);
+  cfg.indata_size = (uint32_t)len;
+  cfg.outbuf = out;
+  cfg.outbuf_size = (uint32_t)cap;
+  cfg.out_format = JPEG_IMAGE_FORMAT_RGB565;
+  cfg.out_scale = scale;
+  cfg.flags.swap_color_bytes = 1; // LV_COLOR_16_SWAP: high byte first
+  cfg.advanced.working_buffer = s_jpegWork;
+  cfg.advanced.working_buffer_size = kJpegWork;
+  esp_jpeg_image_output_t img = {};
+  if (esp_jpeg_get_image_info(&cfg, &img) != ESP_OK) return false;
+  int sw = img.width >> (int)scale, sh = img.height >> (int)scale;
+  if (sw <= 0 || sh <= 0 || (size_t)sw * (size_t)sh * 2 > cap) return false;
+  if (esp_jpeg_decode(&cfg, &img) != ESP_OK) return false;
+  w = img.width;
+  h = img.height;
+  return true;
+}
+
+void scanQr(const uint16_t *px, int w, int h, uint32_t now) {
+  if (!s_gray || !s_qrWork) return;
+  int n = w * h;
+  for (int i = 0; i < n; ++i) {
+    uint16_t c = px[i];
+    c = (uint16_t)(c >> 8 | c << 8); // stored high byte first
+    uint32_t r = (c >> 11) & 31, g = (c >> 5) & 63, b = c & 31;
+    s_gray[i] = (uint8_t)((r * 8 * 77 + g * 4 * 150 + b * 8 * 29) >> 8);
+  }
+  oslogic::QrResult res;
+  if (!oslogic::qrDecode(s_gray, w, h, s_qrWork, s_qrWorkLen, res) || !res.len) return;
+  if (!strncmp(res.text, s_lastQr, sizeof(s_lastQr) - 1) && now - s_lastQrAt < 4000) {
+    s_lastQrAt = now;
+    return;
+  }
+  strlcpy(s_lastQr, res.text, sizeof(s_lastQr));
+  s_lastQrAt = now;
+  UiEvent ev;
+  ev.type = EventType::CamQr;
+  ev.payload = EventBus::dupString(res.text);
+  if (ev.payload) EventBus::postUi(ev);
+}
+
+void showFrame(const Node &n, uint32_t now) {
+  uint32_t t0 = millis();
+  bool slow = false, shown = false;
+  if (!s_uiPending) {
+    int idx = 1 - s_shown;
+    int w = 0, h = 0;
+    if (decodeTo(s_asm.data(), s_asm.length(), reinterpret_cast<uint8_t *>(s_fb[idx]),
+                 (size_t)CameraLink::kFrameW * CameraLink::kFrameH * 2, JPEG_IMAGE_SCALE_0, w, h)) {
+      s_uiPending = true;
+      if (EventBus::postUi(EventType::CamFrame, idx, w | h << 16)) {
+        shown = true;
+        ++s_framesShown;
+        s_lastFrameAt = now;
+        if (s_qr && (++s_qrFrame % 3) == 0) scanQr(s_fb[idx], w, h, now);
+      } else {
+        s_uiPending = false;
+      }
+    }
+  } else {
+    slow = true; // the UI has not drawn the previous frame yet
+  }
+  if (!shown) ++s_dropped;
+  uint32_t busy = millis() - t0;
+  sendFrameAck(n.mac, s_asm.frameId(), shown, slow || busy > 90, busy);
+}
+
+void saveSnapshot(const uint8_t *jpg, size_t len) {
+  const char *dir = Storage::sdMounted() ? SD_ROOT "/photos" : FS_ROOT "/photos";
+  Storage::mkdirs(dir);
+  char name[40];
+  time_t t = time(nullptr);
+  struct tm tmv;
+  localtime_r(&t, &tmv);
+  if (tmv.tm_year >= 120) strftime(name, sizeof(name), "cam_%Y%m%d_%H%M%S.jpg", &tmv);
+  else snprintf(name, sizeof(name), "cam_%lu.jpg", (unsigned long)millis());
+  auto *snap = static_cast<CameraLink::Snapshot *>(EventBus::alloc(sizeof(CameraLink::Snapshot)));
+  if (!snap) {
+    EventBus::postUi(EventType::CamSnapshot, 0);
+    return;
+  }
+  Storage::joinPath(snap->path, sizeof(snap->path), dir, name);
+  if (!Storage::writeAtomic(snap->path, jpg, len)) {
+    heap_caps_free(snap);
+    EventBus::postUi(EventType::CamSnapshot, 0);
+    return;
+  }
+  int w = 0, h = 0;
+  esp_jpeg_image_scale_t sc = s_asm.res() == (uint8_t)Res::Qqvga ? JPEG_IMAGE_SCALE_1_2 : JPEG_IMAGE_SCALE_1_4;
+  if (decodeTo(jpg, len, reinterpret_cast<uint8_t *>(snap->px), sizeof(snap->px), sc, w, h)) {
+    snap->w = (uint16_t)(w >> (int)sc);
+    snap->h = (uint16_t)(h >> (int)sc);
+  }
+  Log::printf("camera: snapshot %s (%u bytes)\n", snap->path, (unsigned)len);
+  UiEvent ev;
+  ev.type = EventType::CamSnapshot;
+  ev.i0 = 1;
+  ev.payload = snap;
+  EventBus::postUi(ev);
+}
+
+void onChunk(Node &n, const uint8_t *data, size_t len, uint32_t now) {
+  ChunkHdr h;
+  const uint8_t *payload = nullptr;
+  size_t pn = 0;
+  if (decodeChunk(data, len, h, payload, pn) != Decode::Ok) return;
+  s_lastChunkAt = now;
+  FrameAssembler::Add r = s_asm.add(h, payload, pn);
+  if (r == FrameAssembler::Add::Complete) {
+    if (s_asm.snapshot()) {
+      sendFrameAck(n.mac, s_asm.frameId(), true, false, 0);
+      s_snapPending = false;
+      saveSnapshot(s_asm.data(), s_asm.length());
+    } else if (s_viewing) {
+      showFrame(n, now);
+    }
+  } else if (r == FrameAssembler::Add::Corrupt) {
+    ++s_dropped;
+    if (!s_asm.snapshot()) sendFrameAck(n.mac, h.frameId, false, false, 0);
+  }
+}
+
+void framesTick(uint32_t now) {
+  if (s_active < 0) return;
+  Node &n = s_nodes[s_active];
+  if (s_asm.active() && now - s_lastChunkAt > kStallMs) {
+    if (s_asm.snapshot()) {
+      if (now - s_lastResendAt > kResendGapMs) {
+        Resend rs{};
+        rs.frameId = s_asm.frameId();
+        rs.n = (uint8_t)s_asm.missing(rs.idx, kResendMax);
+        uint8_t pkt[kEspNowMax];
+        size_t len = encodeResend(rs, pkt, sizeof(pkt));
+        if (len && rs.n) esp_now_send(n.mac, pkt, len);
+        s_lastResendAt = now;
+      }
+    } else { // lost chunks: tell the node now instead of letting it time out
+      sendFrameAck(n.mac, s_asm.frameId(), false, true, 0);
+      ++s_dropped;
+      s_asm.reset();
+    }
+  }
+  if (s_snapPending && now - s_snapStarted > kSnapTimeoutMs) {
+    s_snapPending = false;
+    EventBus::postUi(EventType::CamSnapshot, 0);
+  }
+  if (now - s_fpsWindowStart >= 2000) {
+    float fps = s_framesShown * 1000.0f / (float)(now - s_fpsWindowStart);
+    lock();
+    s_stats.fps = fps;
+    s_stats.rssi = n.rssi;
+    s_stats.quality = n.quality;
+    s_stats.nodeFps = n.fps;
+    s_stats.dropped = s_dropped;
+    unlock();
+    s_framesShown = 0;
+    s_fpsWindowStart = now;
+  }
+}
+
+// ------------------------------------------------------------ pairing
+void startPairing(const uint8_t *mac) {
+  if (s_pair.active) return;
+  lock();
+  bool known = trustedIndex(mac) >= 0;
+  bool full = !known && s_nTrusted >= CameraLink::kMaxTrusted;
+  int ni = nodeIndex(mac);
+  char name[kNameLen + 1] = {0};
+  strlcpy(name, ni >= 0 ? s_nodes[ni].name : "", sizeof(name));
+  unlock();
+  if (full) {
+    EventBus::toast(ToastKind::Warning, "Forget a camera node first (6 at most)");
+    return;
+  }
+  if (!CamCrypto::keypair(s_pair.priv, s_pair.pub)) {
+    EventBus::toast(ToastKind::Error, "Pairing failed");
+    return;
+  }
+  memcpy(s_pair.mac, mac, 6);
+  strlcpy(s_pair.name, name[0] ? name : "Camera node", sizeof(s_pair.name));
+  s_pair.tries = 0;
+  s_pair.active = true;
+  sendPairReq();
+  publish(false);
+}
+
+void endPairing() {
+  CamCrypto::wipe(s_pair.priv, sizeof(s_pair.priv));
+  s_pair.active = false;
+}
+
+void onPairAck(const PairAck &a, uint32_t now) {
+  if (!s_pair.active || !macEq(a.target, s_mac) || !macEq(a.mac, s_pair.mac)) return;
+  char msg[64];
+  switch ((PairStatus)a.status) {
+  case PairStatus::Ok: break;
+  case PairStatus::Closed:
+    endPairing();
+    EventBus::toast(ToastKind::Warning, "Press BOOT on the camera node, then try again");
+    publish(false);
+    return;
+  case PairStatus::Full:
+    endPairing();
+    EventBus::toast(ToastKind::Warning, "The camera node already knows 4 devices");
+    publish(false);
+    return;
+  default:
+    endPairing();
+    EventBus::toast(ToastKind::Error, "Pairing failed");
+    publish(false);
+    return;
+  }
+  uint8_t shared[32], key[kKeyLen], tag[kTagLen];
+  bool ok = CamCrypto::shared(s_pair.priv, a.pub, shared);
+  endPairing();
+  if (ok) {
+    deriveLinkKey(shared, s_mac, a.mac, key);
+    confirmTag(key, tag);
+    ok = memcmp(tag, a.tag, kTagLen) == 0;
+  }
+  CamCrypto::wipe(shared, sizeof(shared));
+  if (!ok) {
+    CamCrypto::wipe(key, sizeof(key));
+    EventBus::toast(ToastKind::Error, "Pairing failed");
+    publish(false);
+    return;
+  }
+  lock();
+  int t = trustedIndex(a.mac);
+  if (t < 0 && s_nTrusted < CameraLink::kMaxTrusted) {
+    t = s_nTrusted++;
+    memset(&s_trusted[t], 0, sizeof(Stored));
+  }
+  if (t >= 0) {
+    Stored &st = s_trusted[t];
+    memcpy(st.mac, a.mac, 6);
+    memcpy(st.key, key, kKeyLen);
+    strlcpy(st.name, s_pair.name, sizeof(st.name));
+    if (!s_havePref) {
+      memcpy(s_pref, a.mac, 6);
+      s_havePref = true;
+    }
+    saveTrusted();
+  }
+  int ni = addNode(a.mac, now);
+  unlock();
+  if (t >= 0) {
+    EspNowHub::setEncryptedPeer(a.mac, key);
+    snprintf(msg, sizeof(msg), "Paired with %s", s_pair.name);
+    EventBus::toast(ToastKind::Success, msg);
+    if (ni >= 0) sendBeat(s_nodes[ni], now);
+  }
+  CamCrypto::wipe(key, sizeof(key));
+  publish(false);
+}
+
+void pairingTick(uint32_t now) {
+  if (!s_pair.active || now - s_pair.lastTx < kPairRetryMs) return;
+  if (s_pair.tries >= kPairTries) {
+    endPairing();
+    EventBus::toast(ToastKind::Warning, "The camera node did not answer");
+    publish(false);
+    return;
+  }
+  sendPairReq();
+}
+
+// ------------------------------------------------------------ receive
+void onHello(const Rx &r, uint32_t now) {
+  Hello h;
+  if (decodeHello(r.data, r.len, h) != Decode::Ok || !macEq(h.mac, r.mac)) return;
+  bool prompt = false;
+  lock();
+  int i = addNode(r.mac, now);
+  if (i < 0) {
+    unlock();
+    return;
+  }
+  Node &n = s_nodes[i];
+  memcpy(n.name, h.name, sizeof(n.name));
+  n.rssi = r.rssi;
+  n.caps = h.caps;
+  n.busy = h.busy != 0;
+  n.lastHeard = now;
+  bool trusted = trustedIndex(n.mac) >= 0;
+  bool reply = now - n.lastHere >= kHereGapMs;
+  if (reply) n.lastHere = now;
+  if (!trusted && (h.caps & kCapPairing) && !n.prompted && !s_pair.active) {
+    n.prompted = true;
+    prompt = true;
+  }
+  unlock();
+  if (reply) {
+    sendHere(n);
+    if (trusted && !n.linked) sendBeat(n, now); // an acknowledged unicast tells the node it found us
+  }
+  if (prompt) {
+    auto *p = static_cast<CameraLink::PairPrompt *>(EventBus::alloc(sizeof(CameraLink::PairPrompt)));
+    if (p) {
+      memcpy(p->mac, n.mac, 6);
+      memcpy(p->name, n.name, sizeof(p->name));
+      UiEvent ev;
+      ev.type = EventType::CamPairPrompt;
+      ev.payload = p;
+      EventBus::postUi(ev);
+    }
+  }
+}
+
+void onLinked(Node &n, uint32_t now) {
+  n.lastLinked = now;
+  if (n.linked) return;
+  n.linked = true;
+  sendBeat(n, now);
+  char msg[48];
+  lock();
+  snprintf(msg, sizeof(msg), "Camera connected: %s", displayName(n.mac, n.name));
+  unlock();
+  Log::printf("camera: %s\n", msg);
+  EventBus::toast(ToastKind::Info, "Camera connected");
+}
+
+void handle(const Rx &r, uint32_t now) {
+  Type t;
+  if (peek(r.data, r.len, t) != Decode::Ok) return;
+  if (t == Type::Hello) return onHello(r, now);
+  if (t == Type::PairAck) {
+    PairAck a;
+    if (decodePairAck(r.data, r.len, a) == Decode::Ok && macEq(a.mac, r.mac)) onPairAck(a, now);
+    return;
+  }
+  // everything else comes unicast from a paired node over its encrypted peer
+  lock();
+  bool trusted = trustedIndex(r.mac) >= 0;
+  int i = trusted && r.unicast ? addNode(r.mac, now) : -1;
+  unlock();
+  if (i < 0) return;
+  Node &n = s_nodes[i];
+  n.lastHeard = now;
+  n.rssi = r.rssi;
+  onLinked(n, now);
+  switch (t) {
+  case Type::Beat: {
+    Beat b;
+    if (decodeBeat(r.data, r.len, b) != Decode::Ok) return;
+    n.state = b.state;
+    n.fps = b.fps;
+    n.quality = b.quality;
+    n.res = b.res;
+    n.flags = b.flags;
+    n.channel = b.channel;
+    n.busy = (b.flags & 4) != 0;
+    if (i == s_active) {
+      if (!s_viewing && b.state == (uint8_t)NodeState::Streaming) sendCmd(n.mac, CmdId::Stop, 0, 0);
+      if (s_streamOn && s_viewing && b.state == (uint8_t)NodeState::Idle && !s_snapPending) {
+        s_streamOn = false; // the node restarted: ask again
+        s_lastStartTx = 0;
+      }
+    }
+    return;
+  }
+  case Type::CmdReply: {
+    CmdReply c;
+    if (decodeCmdReply(r.data, r.len, c) != Decode::Ok || i != s_active) return;
+    if (c.seq == s_startSeq) {
+      s_streamOn = c.status == (uint8_t)CmdStatus::Ok;
+      s_busy = c.status == (uint8_t)CmdStatus::Busy;
+      if (s_streamOn) {
+        s_fpsWindowStart = now;
+        s_framesShown = 0;
+      }
+    } else if (c.seq == s_snapSeq && c.status != (uint8_t)CmdStatus::Ok && s_snapPending) {
+      s_snapPending = false;
+      EventBus::postUi(EventType::CamSnapshot, 0);
+    }
+    return;
+  }
+  case Type::Chunk:
+    if (i == s_active) onChunk(n, r.data, r.len, now);
+    return;
+  default: return;
+  }
+}
+
+// ------------------------------------------------------------ periodic
+void linksTick(uint32_t now) {
+  bool changed = false;
+  for (int i = 0; i < s_nNodes; ++i) {
+    Node &n = s_nodes[i];
+    bool trusted;
+    lock();
+    trusted = trustedIndex(n.mac) >= 0;
+    unlock();
+    if (n.linked && now - n.lastLinked > kLinkTimeoutMs) {
+      n.linked = false;
+      changed = true;
+      Log::printf("camera: link to %s lost\n", n.name);
+    }
+    // heartbeats keep the link (and tell the node our channel); probe paired nodes heard recently
+    if (trusted && (n.linked || now - n.lastHeard < kNearbyMs) && now - n.lastBeat >= kHeartbeatMs) sendBeat(n, now);
+  }
+  if (s_dropPeerAt && (int32_t)(now - s_dropPeerAt) >= 0) {
+    EspNowHub::removePeer(s_dropPeer);
+    s_dropPeerAt = 0;
+  }
+  chooseActive();
+  if (changed && s_active < 0) s_streamOn = false;
+  // start the stream
+  if (s_viewing && s_active >= 0 && !s_streamOn) {
+    uint32_t gap = s_busy ? kBusyRetryMs : kStartRetryMs;
+    if (!s_lastStartTx || now - s_lastStartTx >= gap) {
+      Node &n = s_nodes[s_active];
+      sendCmd(n.mac, CmdId::SetFlip, (uint8_t)((s_vflip ? 1 : 0) | (s_mirror ? 2 : 0)), 0);
+      sendCmd(n.mac, CmdId::Start, (uint8_t)(s_qqvga ? Res::Qqvga : Res::Qvga), kStreamQuality, &s_startSeq);
+      s_lastStartTx = now;
+    }
+  }
+}
+
+void ensureQrBuffers(bool on) {
+  if (on && !s_gray) {
+    s_qrWorkLen = oslogic::qrWorkSize(CameraLink::kFrameW, CameraLink::kFrameH);
+    s_gray = static_cast<uint8_t *>(heap_caps_malloc((size_t)CameraLink::kFrameW * CameraLink::kFrameH, MALLOC_CAP_SPIRAM));
+    s_qrWork = static_cast<uint8_t *>(heap_caps_malloc(s_qrWorkLen, MALLOC_CAP_SPIRAM));
+    if (!s_gray || !s_qrWork) on = false;
+  }
+  if (!on) {
+    heap_caps_free(s_gray);
+    heap_caps_free(s_qrWork);
+    s_gray = s_qrWork = nullptr;
+  }
+}
+
+void handleCmd(const UiCmd &c, uint32_t now) {
+  switch (c.op) {
+  case Op::View:
+    if (c.a && !s_viewing) {
+      s_viewing = true;
+      s_viewStart = now;
+      s_dropped = 0;
+      s_lastFrameAt = 0;
+      s_lastStartTx = 0;
+      s_lastQr[0] = 0;
+      lock();
+      s_stats = CameraLink::Stats{};
+      unlock();
+    } else if (!c.a && s_viewing) {
+      stopStream();
+      s_viewing = false;
+      ensureQrBuffers(false);
+      s_qr = false;
+    }
+    break;
+  case Op::Res:
+    s_qqvga = c.a != 0;
+    Settings::setInt(kNs, "qqvga", s_qqvga);
+    if (s_active >= 0 && s_streamOn)
+      sendCmd(s_nodes[s_active].mac, CmdId::SetRes, (uint8_t)(s_qqvga ? Res::Qqvga : Res::Qvga), 0);
+    break;
+  case Op::Flip:
+    s_vflip = (c.a & 1) != 0;
+    s_mirror = (c.a & 2) != 0;
+    Settings::setInt(kNs, "vflip", s_vflip);
+    Settings::setInt(kNs, "mirror", s_mirror);
+    if (s_active >= 0) sendCmd(s_nodes[s_active].mac, CmdId::SetFlip, c.a & 3, 0);
+    break;
+  case Op::Qr:
+    s_qr = c.a != 0 && s_viewing;
+    ensureQrBuffers(s_qr);
+    s_lastQr[0] = 0;
+    break;
+  case Op::Snap:
+    if (s_active < 0 || !s_viewing || s_snapPending) {
+      EventBus::postUi(EventType::CamSnapshot, 0);
+      break;
+    }
+    s_snapPending = true;
+    s_snapStarted = now;
+    sendCmd(s_nodes[s_active].mac, CmdId::Snapshot, 0, 0, &s_snapSeq);
+    break;
+  case Op::Connect: {
+    lock();
+    bool trusted = trustedIndex(c.mac) >= 0;
+    if (trusted) {
+      memcpy(s_pref, c.mac, 6);
+      s_havePref = true;
+      saveTrusted();
+    }
+    unlock();
+    if (!trusted) {
+      startPairing(c.mac);
+    } else {
+      stopStream();
+      chooseActive();
+    }
+    break;
+  }
+  case Op::PairReply:
+    if (c.a) startPairing(c.mac);
+    break;
+  case Op::Forget: {
+    lock();
+    int t = trustedIndex(c.mac);
+    int ni = nodeIndex(c.mac);
+    bool linked = ni >= 0 && s_nodes[ni].linked;
+    unlock();
+    if (t < 0) break;
+    if (ni >= 0 && ni == s_active) stopStream();
+    if (linked) { // tell the node; the peer (and its key) goes once the packet has left
+      uint8_t pkt[kEspNowMax];
+      size_t len = encodeForget(pkt, sizeof(pkt));
+      if (len) esp_now_send(c.mac, pkt, len);
+      if (s_dropPeerAt) EspNowHub::removePeer(s_dropPeer);
+      memcpy(s_dropPeer, c.mac, 6);
+      s_dropPeerAt = now + 300;
+    } else {
+      EspNowHub::removePeer(c.mac);
+    }
+    lock();
+    t = trustedIndex(c.mac);
+    if (t >= 0) {
+      CamCrypto::wipe(s_trusted[t].key, kKeyLen);
+      for (int k = t; k < s_nTrusted - 1; ++k) s_trusted[k] = s_trusted[k + 1];
+      --s_nTrusted;
+      memset(&s_trusted[s_nTrusted], 0, sizeof(Stored));
+    }
+    if (s_havePref && macEq(s_pref, c.mac)) s_havePref = false;
+    if (ni >= 0) {
+      s_nodes[ni].linked = false;
+      s_nodes[ni].prompted = true; // no pairing prompt right after forgetting it
+    }
+    saveTrusted();
+    unlock();
+    chooseActive();
+    break;
+  }
+  case Op::Rename: {
+    lock();
+    int t = trustedIndex(c.mac);
+    if (t >= 0) {
+      memcpy(s_trusted[t].alias, c.text, sizeof(s_trusted[t].alias));
+      s_trusted[t].alias[kNameLen] = 0;
+      saveTrusted();
+    }
+    unlock();
+    break;
+  }
+  }
+  publish(true);
+}
+
+void onEspNowRecv(const esp_now_recv_info_t *info, const uint8_t *data, int len) {
+  if (!s_rx || !info || len < (int)kHeaderLen || len > (int)kEspNowMax) return;
+  Rx r;
+  memcpy(r.mac, info->src_addr, 6);
+  r.unicast = info->des_addr && !macEq(info->des_addr, kBcast);
+  r.rssi = info->rx_ctrl ? (int8_t)info->rx_ctrl->rssi : (int8_t)-90;
+  r.len = (uint8_t)len;
+  memcpy(r.data, data, (size_t)len);
+  xQueueSend(s_rx, &r, 0);
+}
+
+bool post(const UiCmd &c) { return s_cmd && xQueueSend(s_cmd, &c, pdMS_TO_TICKS(10)) == pdTRUE; }
+
+void postSimple(Op op, uint8_t a, const uint8_t *mac = nullptr, const char *text = nullptr) {
+  UiCmd c = {};
+  c.op = op;
+  c.a = a;
+  if (mac) memcpy(c.mac, mac, 6);
+  if (text) strlcpy(c.text, text, sizeof(c.text));
+  post(c);
+}
+} // namespace
+
+namespace CameraLink {
+
+void begin() {
+  s_mx = xSemaphoreCreateMutex();
+  s_cmd = xQueueCreate(12, sizeof(UiCmd));
+  // the receive queue holds a few dozen chunks: keep its storage in PSRAM
+  static StaticQueue_t qs;
+  auto *store = static_cast<uint8_t *>(heap_caps_malloc((size_t)kRxDepth * sizeof(Rx), MALLOC_CAP_SPIRAM));
+  if (store) s_rx = xQueueCreateStatic(kRxDepth, sizeof(Rx), store, &qs);
+  s_asmBuf = static_cast<uint8_t *>(heap_caps_malloc(kMaxFrameBytes, MALLOC_CAP_SPIRAM));
+  for (auto &fb : s_fb)
+    fb = static_cast<uint16_t *>(heap_caps_calloc((size_t)kFrameW * kFrameH, 2, MALLOC_CAP_SPIRAM));
+  s_jpegWork = static_cast<uint8_t *>(heap_caps_malloc(kJpegWork, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+  if (!s_mx || !s_cmd || !s_rx || !s_asmBuf || !s_fb[0] || !s_fb[1] || !s_jpegWork) {
+    Log::printf("camera: not enough memory, camera nodes disabled\n");
+    return;
+  }
+  s_asm.attach(s_asmBuf, kMaxFrameBytes);
+  loadTrusted();
+  if (!EspNowHub::begin() || !EspNowHub::addHandler(kMagic0, kMagic1, &onEspNowRecv, nullptr)) {
+    Log::printf("camera: ESP-NOW unavailable\n");
+    return;
+  }
+  EspNowHub::myMac(s_mac);
+  for (int i = 0; i < s_nTrusted; ++i) EspNowHub::setEncryptedPeer(s_trusted[i].mac, s_trusted[i].key);
+  s_ok = true;
+  Log::printf("camera: ready, %d paired node(s)\n", s_nTrusted);
+}
+
+void task(void *) {
+  uint32_t lastTick = 0;
+  for (;;) {
+    if (!s_ok) {
+      vTaskDelay(pdMS_TO_TICKS(1000));
+      continue;
+    }
+    Rx r;
+    if (xQueueReceive(s_rx, &r, pdMS_TO_TICKS(20)) == pdTRUE) {
+      uint32_t now = millis();
+      handle(r, now);
+      for (int i = 0; i < 32 && xQueueReceive(s_rx, &r, 0) == pdTRUE; ++i) handle(r, now);
+    }
+    UiCmd c;
+    while (xQueueReceive(s_cmd, &c, 0) == pdTRUE) handleCmd(c, millis());
+    uint32_t now = millis();
+    framesTick(now);
+    if (now - lastTick >= 100) {
+      lastTick = now;
+      pairingTick(now);
+      linksTick(now);
+      publish(false);
+    }
+  }
+}
+
+void setViewing(bool on) { postSimple(Op::View, on ? 1 : 0); }
+void setResolution(bool q) {
+  s_qqvga = q;
+  postSimple(Op::Res, q ? 1 : 0);
+}
+void setFlip(bool vflip, bool mirror) {
+  s_vflip = vflip;
+  s_mirror = mirror;
+  postSimple(Op::Flip, (uint8_t)((vflip ? 1 : 0) | (mirror ? 2 : 0)));
+}
+void setQrScan(bool on) { postSimple(Op::Qr, on ? 1 : 0); }
+void snapshot() { postSimple(Op::Snap, 1); }
+State state() { return (State)s_state.load(); }
+
+bool activeName(char out[17]) {
+  out[0] = 0;
+  if (!s_mx) return false;
+  lock();
+  int a = s_active;
+  if (a >= 0) strlcpy(out, displayName(s_nodes[a].mac, s_nodes[a].name), 17);
+  unlock();
+  return a >= 0;
+}
+
+Stats stats() {
+  Stats s = {};
+  if (!s_mx) return s;
+  lock();
+  s = s_stats;
+  unlock();
+  return s;
+}
+
+bool flip(bool &vflip, bool &mirror) {
+  vflip = s_vflip;
+  mirror = s_mirror;
+  return true;
+}
+bool qqvga() { return s_qqvga; }
+
+const uint16_t *frameBuffer(int idx) { return (idx == 0 || idx == 1) ? s_fb[idx] : nullptr; }
+
+void frameShown(int idx) {
+  if (idx != 0 && idx != 1) return;
+  s_shown = idx;
+  s_uiPending = false;
+}
+
+int nodes(NodeInfo *out, int max) {
+  if (!s_mx) return 0;
+  uint32_t now = millis();
+  int n = 0;
+  lock();
+  // paired nodes first (also those not heard), then other nearby ones
+  for (int t = 0; t < s_nTrusted && n < max; ++t) {
+    NodeInfo &o = out[n++];
+    memset(&o, 0, sizeof(o));
+    memcpy(o.mac, s_trusted[t].mac, 6);
+    strlcpy(o.name, s_trusted[t].name, sizeof(o.name));
+    strlcpy(o.alias, s_trusted[t].alias, sizeof(o.alias));
+    o.trusted = true;
+    o.rssi = -127;
+    o.preferred = s_havePref && macEq(s_pref, o.mac);
+    int i = nodeIndex(o.mac);
+    if (i >= 0) {
+      const Node &nd = s_nodes[i];
+      if (nd.name[0]) strlcpy(o.name, nd.name, sizeof(o.name));
+      o.rssi = nd.rssi;
+      o.channel = nd.channel;
+      o.nearby = now - nd.lastHeard < kNearbyMs;
+      o.linked = nd.linked;
+      o.busy = nd.busy;
+    }
+  }
+  for (int i = 0; i < s_nNodes && n < max; ++i) {
+    const Node &nd = s_nodes[i];
+    if (trustedIndex(nd.mac) >= 0 || now - nd.lastHeard >= kNearbyMs) continue;
+    NodeInfo &o = out[n++];
+    memset(&o, 0, sizeof(o));
+    memcpy(o.mac, nd.mac, 6);
+    strlcpy(o.name, nd.name, sizeof(o.name));
+    o.rssi = nd.rssi;
+    o.channel = nd.channel;
+    o.nearby = true;
+    o.busy = nd.busy;
+    o.pairable = (nd.caps & kCapPairing) != 0;
+  }
+  unlock();
+  return n;
+}
+
+void connect(const uint8_t mac[6]) { postSimple(Op::Connect, 1, mac); }
+void pairReply(const uint8_t mac[6], bool allow) { postSimple(Op::PairReply, allow ? 1 : 0, mac); }
+void forget(const uint8_t mac[6]) { postSimple(Op::Forget, 1, mac); }
+void rename(const uint8_t mac[6], const char *alias) { postSimple(Op::Rename, 1, mac, alias ? alias : ""); }
+
+} // namespace CameraLink

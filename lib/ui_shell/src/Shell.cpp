@@ -8,6 +8,7 @@
 
 #include "AppManager.h"
 #include "AudioService.h"
+#include "CameraLink.h"
 #include "ChatService.h"
 #include "ControlCenter.h"
 #include "Daemon.h"
@@ -49,6 +50,38 @@ uint32_t s_dimTouch = 0;
 bool s_callBypass = false; // call accepted from the lock screen: relock when it ends
 bool s_sipAwake = false;   // keepAwake held while a SIP call rings or runs
 uint32_t s_lastRefresh = 0;
+
+// ---------------------------------------------------------------- camera node pairing prompt
+// Shown from any screen; waits while locked or while a call/alarm overlay or
+// another dialog is up, and comes back if it was closed without an answer.
+constexpr uint32_t kPairPromptMaxAgeMs = 120000;
+CameraLink::PairPrompt s_camPair;
+bool s_camPairPending = false; // waiting to be shown
+bool s_camPairShowing = false;
+uint32_t s_camPairAt = 0;
+
+void camPairAnswer(void *, int idx) {
+  s_camPairShowing = false;
+  if (idx < 0) { // closed by home, lock or an app change: ask again later
+    s_camPairPending = true;
+    return;
+  }
+  CameraLink::pairReply(s_camPair.mac, idx == 1);
+}
+
+void camPairTick(uint32_t now) {
+  if (!s_camPairPending || s_camPairShowing) return;
+  if (now - s_camPairAt > kPairPromptMaxAgeMs) { // the node has moved on
+    s_camPairPending = false;
+    return;
+  }
+  if (s_locked || Display::screenOff() || Overlays::active() || Onboarding::active() || Ui::modalOpen()) return;
+  s_camPairPending = false;
+  s_camPairShowing = true;
+  char text[96];
+  snprintf(text, sizeof(text), "Camera node %s wants to connect.", s_camPair.name[0] ? s_camPair.name : "");
+  Ui::choice("Camera node", text, "Allow", "Deny", camPairAnswer, nullptr);
+}
 
 // ---------------------------------------------------------------- splash (logo from primitives)
 void buildSplash() {
@@ -355,6 +388,19 @@ void handle(UiEvent &ev) {
     Launcher::refresh();
     if (s_locked) LockScreen::refresh();
     break;
+  case EventType::CamPairPrompt:
+    if (ev.payload && !s_camPairShowing) {
+      memcpy(&s_camPair, ev.payload, sizeof(s_camPair));
+      s_camPair.name[sizeof(s_camPair.name) - 1] = 0;
+      s_camPairPending = true;
+      s_camPairAt = millis();
+      camPairTick(s_camPairAt);
+    }
+    EventBus::release(ev);
+    return;
+  case EventType::CamState:
+    StatusBar::refresh();
+    break;
   case EventType::ThemeChanged:
     Shell::applyTheme((uint8_t)ev.i0);
     EventBus::release(ev);
@@ -447,6 +493,7 @@ void uiTask(void *config) {
       if (now - s_lastRefresh >= 1000) {
         s_lastRefresh = now;
         Launcher::refresh();
+        camPairTick(now);
       }
     }
     Display::tick(now);
