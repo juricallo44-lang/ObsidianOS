@@ -1,23 +1,48 @@
 #include "Battery.h"
 
 #include <Arduino.h>
+#include <driver/usb_serial_jtag.h>
 
+#include "Display.h"
 #include "board_pins.h"
+#include "os_logic/battery.h"
 
 namespace {
-constexpr int kN = 16;
-uint16_t s_hist[kN];
-int s_idx = 0;
-int s_count = 0;
-volatile uint16_t s_avg = 0;
+constexpr int kReads = 32; // ADC reads per sample
+constexpr int kKeep = 16;  // the middle ones are averaged: Wi-Fi TX spikes and noise fall away
 
-struct Pt {
-  uint16_t mv;
-  uint8_t pct;
-};
-// Typical 1-cell LiPo discharge curve at light load
-const Pt kCurve[] = {{3300, 0},  {3500, 5},  {3600, 10}, {3680, 20}, {3740, 30}, {3780, 40},
-                     {3820, 50}, {3870, 60}, {3930, 70}, {4000, 80}, {4080, 90}, {4200, 100}};
+oslogic::BatteryGauge s_gauge; // daemon task only
+// Published copies for other tasks
+volatile uint16_t s_mv = 0;
+volatile uint16_t s_rest = 0;
+volatile uint8_t s_pct = 0;
+volatile bool s_ext = false;
+volatile bool s_host = false;
+bool s_lastHost = false; // daemon task only
+
+// Terminal voltage in mV: trimmed mean of kReads calibrated reads, x2 for the divider
+uint16_t measure() {
+  uint16_t v[kReads];
+  for (int i = 0; i < kReads; ++i) {
+    uint16_t x = (uint16_t)analogReadMilliVolts(BAT_ADC);
+    int j = i;
+    while (j > 0 && v[j - 1] > x) {
+      v[j] = v[j - 1];
+      --j;
+    }
+    v[j] = x;
+  }
+  uint32_t sum = 0;
+  const int from = (kReads - kKeep) / 2;
+  for (int i = from; i < from + kKeep; ++i) sum += v[i];
+  return (uint16_t)(sum * 2u / kKeep);
+}
+
+void publish() {
+  s_rest = s_gauge.restMv();
+  s_pct = s_gauge.percent();
+  s_ext = s_gauge.external();
+}
 } // namespace
 
 namespace Battery {
@@ -31,33 +56,24 @@ void begin() {
   sample();
 }
 
-void sample() {
-  uint32_t mv = analogReadMilliVolts(BAT_ADC) * 2u;
-  s_hist[s_idx] = (uint16_t)mv;
-  s_idx = (s_idx + 1) % kN;
-  if (s_count < kN) ++s_count;
-  uint32_t sum = 0;
-  for (int i = 0; i < s_count; ++i) sum += s_hist[i];
-  s_avg = (uint16_t)(sum / (uint32_t)s_count);
+void sample(bool hold) {
+  uint16_t mv = measure();
+  bool host = usb_serial_jtag_is_connected();
+  s_mv = mv;
+  s_host = host;
+  // Hold only while the gauge has a value and the USB host has not come or gone
+  bool changed = host != s_lastHost;
+  s_lastHost = host;
+  if (hold && s_gauge.valid() && !changed) return;
+  s_gauge.update(mv, Display::backlight(), host, millis());
+  publish();
 }
 
-uint16_t millivolts() { return s_avg; }
-
-uint8_t percentFromMv(uint16_t mv) {
-  const int n = sizeof(kCurve) / sizeof(kCurve[0]);
-  if (mv <= kCurve[0].mv) return 0;
-  if (mv >= kCurve[n - 1].mv) return 100;
-  for (int i = 1; i < n; ++i) {
-    if (mv < kCurve[i].mv) {
-      const Pt &a = kCurve[i - 1];
-      const Pt &b = kCurve[i];
-      return (uint8_t)(a.pct + (uint32_t)(mv - a.mv) * (b.pct - a.pct) / (b.mv - a.mv));
-    }
-  }
-  return 100;
-}
-
-uint8_t percent() { return percentFromMv(s_avg); }
-bool usbPowered() { return s_avg > 4250; }
+uint16_t millivolts() { return s_mv; }
+uint16_t restMillivolts() { return s_rest; }
+uint8_t percent() { return s_pct; }
+bool usbPowered() { return s_ext; }
+bool usbHost() { return s_host; }
+uint8_t percentFromMv(uint16_t restMv) { return oslogic::lipoPercent(restMv); }
 
 } // namespace Battery

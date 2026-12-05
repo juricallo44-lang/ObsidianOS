@@ -145,8 +145,12 @@ void checkAutolock(uint32_t nowMs) {
 
 // ---------------------------------------------------------------- battery
 uint8_t s_lowWarned = 100;
+uint32_t s_lastBattLog = 0;
 void sampleBattery() {
-  Battery::sample();
+  // The speaker (up to 1.5 W) makes the voltage sag far more than the
+  // gauge's load model expects: hold the percentage while it plays.
+  AudioPlayState as = AudioService::state();
+  Battery::sample(as == AudioPlayState::Playing || as == AudioPlayState::InCall);
   uint8_t pct = Battery::percent();
   uint16_t mv = Battery::millivolts();
   bool usb = Battery::usbPowered();
@@ -155,6 +159,14 @@ void sampleBattery() {
     d.batteryMv = mv;
     d.usbPower = usb;
   });
+  uint32_t now = millis();
+  if (s_lastBattLog == 0 || now - s_lastBattLog >= 60000) {
+    // For calibrating the gauge's load model against a real discharge
+    s_lastBattLog = now ? now : 1;
+    Log::printf("batt: %u mV, rest %u mV, %u%%, %s, backlight %u%%\n", (unsigned)mv,
+                (unsigned)Battery::restMillivolts(), (unsigned)pct,
+                usb ? (Battery::usbHost() ? "usb host" : "charger") : "battery", (unsigned)Display::backlight());
+  }
   if (usb) {
     s_lowWarned = 100;
     LedService::clear(LedService::Layer::Charging);

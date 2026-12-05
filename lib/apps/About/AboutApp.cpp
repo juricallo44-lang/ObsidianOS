@@ -345,7 +345,7 @@ private:
 
     c = section("SD card");
     sdLbl_ = Ui::labelWrap(c, "", Theme::small());
-    c = section("Battery (IO8, 1:2 divider)");
+    c = section("Battery (IO8, 1:2 divider, no charge-status pin)");
     batLbl_ = Ui::labelWrap(c, "", Theme::small());
 
     c = section("LED colour order (LED_ORDER)");
@@ -476,9 +476,12 @@ private:
       }
     }
     if (batLbl_)
-      lv_label_set_text_fmt(batLbl_, "%u mV  \xE2\x80\xA2  %u%%  \xE2\x80\xA2  %s", (unsigned)Battery::millivolts(),
+      lv_label_set_text_fmt(batLbl_, "%u mV (resting %u mV)  \xE2\x80\xA2  %u%%  \xE2\x80\xA2  %s",
+                            (unsigned)Battery::millivolts(), (unsigned)Battery::restMillivolts(),
                             (unsigned)Battery::percent(),
-                            Battery::usbPowered() ? "USB power (no charge-status pin)" : "on battery");
+                            !Battery::usbPowered() ? "on battery"
+                            : Battery::usbHost()   ? "charging from USB"
+                                                   : "charging");
     touchInfo();
   }
 
