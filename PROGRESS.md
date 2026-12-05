@@ -8,7 +8,7 @@
 | 3 — Logic tests (`pio test -e native`) | done | 25 test cases, 25 passed, 0 warnings (GCC 16.2.0 host) |
 | 4 — The 44 apps | done | `pio run` 0 errors / 0 own warnings, flash 35.6 % (2.33 MB of 6.25 MB), all 44 factories required |
 | 5 — Hardening and stress test | done | `pio run` and `pio run -e stress` 0 errors / 0 own warnings, flash 35.6 % (2.33 MB); stress run needs the board |
-| 6 — Final checks | next | |
+| 6 — Final checks | done | clean `pio run`: 0 errors, 0 warnings in the whole log; `pio test -e native`: 25/25 passed; `buildfs` OK; firmware.bin 2.23 MB, static DRAM 87,980 B (26.8 %) |
 
 ## Phase 2 notes
 - Services: EventBus, SystemState, Settings/NVS, Storage (LittleFS + SD), Net (Wi-Fi, HTTPS, NTP, cache), Audio (synth, WAV, chiptunes, recorder, intercom), LED layers, Chat (ESP-NOW + UDP, calls, mail transfer), message/mail/contact stores, notifications, file jobs, daemon (alarms, reminders, timer, water, autolock, battery, heap log), first-boot content.
@@ -27,3 +27,14 @@
 - Status bar: running timer countdown, spinner while Wi-Fi connects.
 - Text fields draw their own hint label (shown while empty).
 - `[env:stress]` (`-DSTRESS_TEST`): after boot opens and closes each of the 44 apps 20 times after a warm-up cycle and compares internal and PSRAM free heap (tolerance 2 KB); results go to serial, `/littlefs/stress_report.txt` and a dialog. It compiles and links; it has not been run, because no board is attached to this build machine.
+
+## Phase 6 notes
+- `pio run -t clean && pio run -e es3c35p`: rc 0, 0 errors, 0 warnings (own or third-party). Flash 35.6 % of the 6.25 MB app slot; firmware.bin 2,334,384 bytes (limit 6 MB).
+- `pio run -e stress`: rc 0, 0 warnings, links `StressTest::start`.
+- `pio test -e native`: 25 test cases, 25 passed.
+- `pio run -t buildfs`: littlefs.bin built from `data/` (3,538,944 bytes, the size of the partition).
+- `static_assert(kAppCount == 44)` in `AppBase.h`; `OS_REQUIRE_ALL_FACTORIES 1` makes a missing factory a link error.
+- Search for TODO / FIXME / placeholder / stub and third-party branding in sources and docs: 0 hits.
+- 38,840 lines of C/C++ in 207 files.
+- Build machine note: two PlatformIO Core installs exist (6.2.0 on PATH, 6.2.0.post1 in `~/.platformio/penv`). The build checksum includes the core version, so alternating between them makes PlatformIO wipe `.pio/build`; use one of them consistently.
+- Not done here: flashing and running on the board (no board attached), so the stress run and the first-boot checklist in README.md are still to do on hardware.
