@@ -152,6 +152,9 @@ static void test_cam_packets() {
   TEST_ASSERT_EQUAL(Decode::Ok, decodePairAck(pkt, n, pa2));
   TEST_ASSERT_EQUAL((uint8_t)PairStatus::Full, pa2.status);
   TEST_ASSERT_EQUAL_MEMORY(pa.tag, pa2.tag, 8);
+  pa.status = (uint8_t)PairStatus::Closed + 1;
+  n = encodePairAck(pa, pkt, sizeof(pkt));
+  TEST_ASSERT_EQUAL(Decode::BadValue, decodePairAck(pkt, n, pa2));
 
   Beat b{(uint8_t)NodeState::Streaming, 11, 12, 55, (uint8_t)Res::Qqvga, 3};
   n = encodeBeat(b, pkt, sizeof(pkt));

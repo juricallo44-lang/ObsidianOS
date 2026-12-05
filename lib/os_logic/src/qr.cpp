@@ -791,6 +791,16 @@ void copyStr(char *d, const char *s, size_t cap) { // strlcpy is not on every ho
   d[n] = 0;
 }
 
+// "a b", cut to fit
+void joinWords(char *d, size_t cap, const char *a, const char *b) {
+  copyStr(d, a, cap);
+  size_t n = strlen(d);
+  if (n + 1 < cap) {
+    d[n] = ' ';
+    copyStr(d + n + 1, b, cap - n - 1);
+  }
+}
+
 bool startsWithI(const char *s, const char *p) {
   for (; *p; ++s, ++p) {
     char a = *s, b = *p;
@@ -882,7 +892,7 @@ bool qrParseContact(const char *t, QrContact &c) {
         char *comma = strchr(val, ',');
         if (comma && comma[1]) {
           *comma = 0;
-          snprintf(c.name, sizeof(c.name), "%s %s", comma + 1, val);
+          joinWords(c.name, sizeof(c.name), comma + 1, val);
         } else {
           if (comma) *comma = 0;
           copyStr(c.name, val, sizeof(c.name));
@@ -913,7 +923,7 @@ bool qrParseContact(const char *t, QrContact &c) {
       char last[64] = {0}, first[64] = {0};
       const char *q = readField(n, last, sizeof(last));
       readField(q, first, sizeof(first));
-      if (first[0]) snprintf(c.name, sizeof(c.name), "%s %s", first, last);
+      if (first[0]) joinWords(c.name, sizeof(c.name), first, last);
       else copyStr(c.name, last, sizeof(c.name));
     }
   } else {

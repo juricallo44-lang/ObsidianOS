@@ -84,7 +84,9 @@ struct PairReq {
   char nick[kNameLen + 1];
   uint8_t pub[kPubLen];
 };
-enum class PairStatus : uint8_t { Ok = 0, Full, Failed };
+// Closed: the node only accepts new pairings for a while after power-on or a
+// press of its pairing button (and always while it trusts no device).
+enum class PairStatus : uint8_t { Ok = 0, Full, Failed, Closed };
 struct PairAck {
   uint8_t target[6]; // the device that asked
   uint8_t mac[6];    // the node

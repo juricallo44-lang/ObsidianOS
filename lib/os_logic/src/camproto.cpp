@@ -315,7 +315,7 @@ Decode decodePairAck(const uint8_t *data, size_t len, PairAck &p) {
   r.get(p.pub, kPubLen);
   r.get(p.tag, kTagLen);
   if (!r.ok) return Decode::Short;
-  return p.status <= (uint8_t)PairStatus::Failed ? Decode::Ok : Decode::BadValue;
+  return p.status <= (uint8_t)PairStatus::Closed ? Decode::Ok : Decode::BadValue;
 }
 
 Decode decodeBeat(const uint8_t *data, size_t len, Beat &b) {

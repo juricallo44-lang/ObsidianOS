@@ -1,0 +1,853 @@
+// ObsidianOS camera node: an ESP32-S3 with an OV7670 that finds ObsidianOS
+// devices over ESP-NOW and streams JPEG frames to the one that asks.
+//
+// Tasks: loop() (Arduino task) runs discovery, pairing, commands and sending;
+// the "enc" task captures RGB565 frames and encodes them to JPEG, so encoding
+// the next frame overlaps sending the current one. The ESP-NOW callbacks only
+// queue packets and count send results.
+//
+// Protocol: lib/os_logic/include/os_logic/camproto.h (shared with ObsidianOS).
+#include <Arduino.h>
+#include <Preferences.h>
+#include <WiFi.h>
+#include <atomic>
+#include <esp_camera.h>
+#include <esp_now.h>
+#include <esp_wifi.h>
+#include <img_converters.h>
+#include <string.h>
+
+#include "CamCrypto.h"
+#include "cam_pins.h"
+#include "os_logic/camproto.h"
+
+#ifndef CAM_PAIR_BUTTON
+#define CAM_PAIR_BUTTON 0 // BOOT button; -1 = none
+#endif
+
+using namespace oslogic::cam;
+
+namespace {
+constexpr int kMaxTrusted = 4;   // encrypted ESP-NOW peers are limited (7 per chip)
+constexpr int kMaxDevices = 8;
+constexpr uint8_t kDefaultQuality = 60;
+constexpr uint8_t kSnapshotQuality = 90;
+constexpr uint8_t kMaxFpsQvga = 12;
+constexpr uint8_t kMaxFpsQqvga = 20;
+constexpr uint32_t kSnapshotGiveUpMs = 8000;
+constexpr uint32_t kPairWindowMs = 5 * 60 * 1000;
+constexpr int kChunksInFlight = 2;
+constexpr int kTxFifo = 16;
+const uint8_t kBcast[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+
+// esp_now_send_cb_t changed its first parameter in IDF 5.5; take it from the typedef
+template <typename T> struct SendCbTraits;
+template <typename A> struct SendCbTraits<void (*)(A, esp_now_send_status_t)> {
+  using Arg = A;
+};
+using SendCbArg = SendCbTraits<esp_now_send_cb_t>::Arg;
+
+// ------------------------------------------------------------ state
+struct Trusted {
+  uint8_t mac[6];
+  uint8_t key[kKeyLen];
+  char nick[kNameLen + 1];
+};
+
+struct Device {
+  uint8_t mac[6];
+  char nick[kNameLen + 1];
+  uint32_t lastSeen;  // any packet
+  uint32_t lastBeat;  // last Beat we sent
+  int trusted;        // index into g_trusted, -1 = not paired
+  bool linked;        // encrypted traffic from it in the last kLinkTimeoutMs
+  bool viewing;       // its last Beat said it is showing our stream
+};
+
+struct Rx {
+  uint8_t mac[6];
+  uint8_t len;
+  uint8_t unicast;
+  uint8_t data[kEspNowMax];
+};
+
+enum class TxKind : uint8_t { Other, Chunk, Probe };
+struct TxRec {
+  TxKind kind;
+  uint16_t idx; // chunk index, or device index for a probe
+};
+
+Trusted g_trusted[kMaxTrusted];
+int g_nTrusted = 0;
+Device g_dev[kMaxDevices];
+int g_nDev = 0;
+char g_name[kNameLen + 1] = {0};
+uint8_t g_mac[6] = {0};
+Preferences g_prefs;
+ChannelScan g_scan;
+RateControl g_rate;
+QueueHandle_t g_rx = nullptr;
+bool g_cameraOk = false;
+uint32_t g_pairOpenUntil = 0;
+
+// transmit bookkeeping: callbacks arrive in send order
+portMUX_TYPE g_txMux = portMUX_INITIALIZER_UNLOCKED;
+TxRec g_txFifo[kTxFifo];
+int g_txHead = 0, g_txCount = 0;
+volatile int g_chunksInFlight = 0;
+uint16_t g_retry[kTxFifo];
+volatile int g_retryCount = 0;
+volatile int g_probeOk = -1; // device index whose probe was acknowledged
+
+// streaming
+int g_viewer = -1;
+bool g_streaming = false;
+bool g_snapPending = false;
+Res g_res = Res::Qvga;
+uint8_t g_maxQ = kDefaultQuality;
+std::atomic<bool> g_wantVflip{false}, g_wantMirror{false};
+uint16_t g_frameId = 0;
+uint32_t g_nextCaptureAt = 0;
+
+struct OutFrame {
+  uint8_t *jpg = nullptr;
+  size_t len = 0;
+  uint16_t id = 0;
+  uint16_t count = 0;
+  uint16_t next = 0;
+  uint32_t crc = 0;
+  Res res = Res::Qvga;
+  bool snapshot = false;
+  bool sending = false;
+  bool waitingAck = false;
+  uint32_t firstTx = 0;
+  uint32_t doneTx = 0;
+  uint32_t started = 0;
+  uint16_t resend[kResendMax];
+  int resendN = 0;
+  int resendPos = 0;
+  int retries = 0;
+} g_out;
+
+// encoder task hand-off
+struct EncJob {
+  uint8_t quality;
+  bool snapshot;
+  Res res;
+};
+QueueHandle_t g_encReq = nullptr;
+std::atomic<bool> g_encBusy{false};
+std::atomic<bool> g_encReady{false};
+uint8_t *g_encBuf = nullptr;
+size_t g_encLen = 0;
+bool g_encSnapshot = false;
+Res g_encRes = Res::Qvga;
+
+// ------------------------------------------------------------ helpers
+bool macEq(const uint8_t *a, const uint8_t *b) { return memcmp(a, b, 6) == 0; }
+
+void macStr(const uint8_t *m, char out[18]) {
+  snprintf(out, 18, "%02X:%02X:%02X:%02X:%02X:%02X", m[0], m[1], m[2], m[3], m[4], m[5]);
+}
+
+int findTrusted(const uint8_t *mac) {
+  for (int i = 0; i < g_nTrusted; ++i)
+    if (macEq(g_trusted[i].mac, mac)) return i;
+  return -1;
+}
+
+int findDevice(const uint8_t *mac) {
+  for (int i = 0; i < g_nDev; ++i)
+    if (macEq(g_dev[i].mac, mac)) return i;
+  return -1;
+}
+
+int addDevice(const uint8_t *mac, uint32_t now) {
+  int i = findDevice(mac);
+  if (i >= 0) return i;
+  if (g_nDev == kMaxDevices) { // replace the device heard from least recently that is not the viewer
+    int old = -1;
+    for (int k = 0; k < g_nDev; ++k)
+      if (k != g_viewer && (old < 0 || g_dev[k].lastSeen < g_dev[old].lastSeen)) old = k;
+    if (old < 0) return -1;
+    i = old;
+  } else {
+    i = g_nDev++;
+  }
+  Device &d = g_dev[i];
+  memset(&d, 0, sizeof(d));
+  memcpy(d.mac, mac, 6);
+  d.lastSeen = now;
+  d.trusted = findTrusted(mac);
+  return i;
+}
+
+void saveTrusted() {
+  g_prefs.putUChar("n", (uint8_t)g_nTrusted);
+  g_prefs.putBytes("t", g_trusted, sizeof(g_trusted));
+}
+
+void loadTrusted() {
+  g_nTrusted = g_prefs.getUChar("n", 0);
+  if (g_nTrusted > kMaxTrusted || g_prefs.getBytes("t", g_trusted, sizeof(g_trusted)) != sizeof(g_trusted)) {
+    g_nTrusted = 0;
+    memset(g_trusted, 0, sizeof(g_trusted));
+  }
+}
+
+bool setPeer(const uint8_t *mac, const uint8_t *key) {
+  esp_now_peer_info_t pi = {};
+  memcpy(pi.peer_addr, mac, 6);
+  pi.channel = 0; // follow the radio's channel
+  pi.ifidx = WIFI_IF_STA;
+  pi.encrypt = key != nullptr;
+  if (key) memcpy(pi.lmk, key, kKeyLen);
+  esp_err_t e = esp_now_is_peer_exist(mac) ? esp_now_mod_peer(&pi) : esp_now_add_peer(&pi);
+  return e == ESP_OK;
+}
+
+// ------------------------------------------------------------ status LED
+void led(uint8_t r, uint8_t g, uint8_t b) {
+#if CAM_LED_PIN >= 0
+#if CAM_LED_RGB
+  static uint32_t last = 0xFFFFFFFF;
+  uint32_t c = (uint32_t)r << 16 | (uint32_t)g << 8 | b;
+  if (c == last) return;
+  last = c;
+  rgbLedWrite(CAM_LED_PIN, r, g, b);
+#else
+  digitalWrite(CAM_LED_PIN, (r | g | b) ? HIGH : LOW);
+#endif
+#else
+  (void)r;
+  (void)g;
+  (void)b;
+#endif
+}
+
+void ledTick(uint32_t now) {
+  if (!g_cameraOk) { // camera missing: fast red blink
+    led((now / 150) % 2 ? 24 : 0, 0, 0);
+    return;
+  }
+  if (g_streaming || g_snapPending || g_out.jpg) {
+    led(28, 0, 0);
+    return;
+  }
+  bool linked = false;
+  for (int i = 0; i < g_nDev; ++i) linked |= g_dev[i].linked;
+  if (linked) led(0, 20, 0);
+  else if (g_scan.state() == ChannelScan::State::Locked) led(0, 0, 10);
+  else led(0, 0, (now % 1000) < 120 ? 24 : 0); // searching
+}
+
+// ------------------------------------------------------------ transmit
+bool send(const uint8_t *mac, const uint8_t *pkt, size_t len, TxKind kind = TxKind::Other, uint16_t idx = 0) {
+  if (!len) return false;
+  portENTER_CRITICAL(&g_txMux);
+  bool room = g_txCount < kTxFifo;
+  portEXIT_CRITICAL(&g_txMux);
+  if (!room) return false;
+  if (esp_now_send(mac, pkt, len) != ESP_OK) return false;
+  portENTER_CRITICAL(&g_txMux);
+  g_txFifo[(g_txHead + g_txCount) % kTxFifo] = TxRec{kind, idx};
+  ++g_txCount;
+  if (kind == TxKind::Chunk) ++g_chunksInFlight;
+  portEXIT_CRITICAL(&g_txMux);
+  return true;
+}
+
+void onSent(SendCbArg, esp_now_send_status_t status) {
+  portENTER_CRITICAL_ISR(&g_txMux);
+  if (g_txCount > 0) {
+    TxRec r = g_txFifo[g_txHead];
+    g_txHead = (g_txHead + 1) % kTxFifo;
+    --g_txCount;
+    if (r.kind == TxKind::Chunk) {
+      --g_chunksInFlight;
+      if (status != ESP_NOW_SEND_SUCCESS && g_retryCount < kTxFifo) g_retry[g_retryCount++] = r.idx;
+    } else if (r.kind == TxKind::Probe && status == ESP_NOW_SEND_SUCCESS) {
+      g_probeOk = r.idx; // a paired device acknowledged us on this channel
+    }
+  }
+  portEXIT_CRITICAL_ISR(&g_txMux);
+}
+
+void onRecv(const esp_now_recv_info_t *info, const uint8_t *data, int len) {
+  if (!info || !data || len < (int)kHeaderLen || len > (int)kEspNowMax || data[0] != kMagic0 || data[1] != kMagic1)
+    return;
+  Rx r;
+  memcpy(r.mac, info->src_addr, 6);
+  r.len = (uint8_t)len;
+  r.unicast = info->des_addr && !macEq(info->des_addr, kBcast);
+  memcpy(r.data, data, (size_t)len);
+  xQueueSend(g_rx, &r, 0);
+}
+
+void sendHello() {
+  Hello h{};
+  memcpy(h.name, g_name, sizeof(h.name));
+  memcpy(h.mac, g_mac, 6);
+  h.caps = g_cameraOk ? (kCapQvga | kCapQqvga | kCapJpeg) : 0;
+  h.busy = g_streaming ? 1 : 0;
+  uint8_t pkt[kEspNowMax];
+  send(kBcast, pkt, encodeHello(h, pkt, sizeof(pkt)));
+}
+
+void sendBeat(int di, uint32_t now, TxKind kind) {
+  Device &d = g_dev[di];
+  Beat b{};
+  b.state = (uint8_t)(g_viewer == di && g_streaming ? NodeState::Streaming
+                      : g_viewer == di && g_snapPending ? NodeState::Snapshot
+                                                        : NodeState::Idle);
+  b.channel = g_scan.channel();
+  b.fps = g_streaming ? g_rate.fps() : 0;
+  b.quality = g_rate.quality();
+  b.res = (uint8_t)g_res;
+  b.flags = (uint8_t)((g_wantVflip ? 1 : 0) | (g_wantMirror ? 2 : 0) | (g_viewer >= 0 && g_viewer != di ? 4 : 0));
+  uint8_t pkt[kEspNowMax];
+  send(d.mac, pkt, encodeBeat(b, pkt, sizeof(pkt)), kind, (uint16_t)di);
+  d.lastBeat = now;
+}
+
+void reply(int di, const Cmd &c, CmdStatus st) {
+  CmdReply r{c.seq, c.id, (uint8_t)st};
+  uint8_t pkt[kEspNowMax];
+  send(g_dev[di].mac, pkt, encodeCmdReply(r, pkt, sizeof(pkt)));
+}
+
+// ------------------------------------------------------------ camera
+bool cameraInit() {
+  camera_config_t c = {};
+  c.ledc_channel = LEDC_CHANNEL_0;
+  c.ledc_timer = LEDC_TIMER_0;
+  c.pin_d0 = CAM_PIN_D0;
+  c.pin_d1 = CAM_PIN_D1;
+  c.pin_d2 = CAM_PIN_D2;
+  c.pin_d3 = CAM_PIN_D3;
+  c.pin_d4 = CAM_PIN_D4;
+  c.pin_d5 = CAM_PIN_D5;
+  c.pin_d6 = CAM_PIN_D6;
+  c.pin_d7 = CAM_PIN_D7;
+  c.pin_xclk = CAM_PIN_XCLK;
+  c.pin_pclk = CAM_PIN_PCLK;
+  c.pin_vsync = CAM_PIN_VSYNC;
+  c.pin_href = CAM_PIN_HREF;
+  c.pin_sccb_sda = CAM_PIN_SIOD;
+  c.pin_sccb_scl = CAM_PIN_SIOC;
+  c.pin_pwdn = CAM_PIN_PWDN;
+  c.pin_reset = CAM_PIN_RESET;
+  c.xclk_freq_hz = CAM_XCLK_HZ;
+  c.pixel_format = PIXFORMAT_RGB565; // the OV7670 has no JPEG engine: encoded in software
+  c.frame_size = FRAMESIZE_QVGA;
+  c.fb_count = 2;
+  c.fb_location = CAMERA_FB_IN_PSRAM;
+  c.grab_mode = CAMERA_GRAB_LATEST;
+  esp_err_t e = esp_camera_init(&c);
+  if (e != ESP_OK) {
+    Serial.printf("camera: init failed (0x%x) - check the wiring in cam_pins.h\n", (unsigned)e);
+    return false;
+  }
+  sensor_t *s = esp_camera_sensor_get();
+  if (s) {
+    if (s->set_whitebal) s->set_whitebal(s, 1);
+    if (s->set_awb_gain) s->set_awb_gain(s, 1);
+    if (s->set_exposure_ctrl) s->set_exposure_ctrl(s, 1);
+    if (s->set_gain_ctrl) s->set_gain_ctrl(s, 1);
+    Serial.printf("camera: sensor PID 0x%02X ready\n", (unsigned)s->id.PID);
+  }
+  return true;
+}
+
+void encTask(void *) {
+  Res cur = Res::Qvga;
+  bool vflip = false, mirror = false;
+  for (;;) {
+    EncJob j;
+    if (xQueueReceive(g_encReq, &j, portMAX_DELAY) != pdTRUE) continue;
+    sensor_t *s = esp_camera_sensor_get();
+    if (s && j.res != cur && s->set_framesize) {
+      s->set_framesize(s, j.res == Res::Qqvga ? FRAMESIZE_QQVGA : FRAMESIZE_QVGA);
+      cur = j.res;
+    }
+    if (s && (vflip != g_wantVflip || mirror != g_wantMirror)) {
+      vflip = g_wantVflip;
+      mirror = g_wantMirror;
+      if (s->set_vflip) s->set_vflip(s, vflip ? 1 : 0);
+      if (s->set_hmirror) s->set_hmirror(s, mirror ? 1 : 0);
+    }
+    camera_fb_t *fb = esp_camera_fb_get();
+    // after a size change the first buffer may still hold the old size
+    for (int k = 0; k < 2 && fb && fb->width != (size_t)resWidth(cur); ++k) {
+      esp_camera_fb_return(fb);
+      fb = esp_camera_fb_get();
+    }
+    uint8_t *out = nullptr;
+    size_t len = 0;
+    bool ok = fb && fb->width == (size_t)resWidth(cur) && frame2jpg(fb, j.quality, &out, &len);
+    if (fb) esp_camera_fb_return(fb);
+    if (!ok && out) {
+      free(out);
+      out = nullptr;
+    }
+    g_encBuf = out;
+    g_encLen = ok ? len : 0;
+    g_encSnapshot = j.snapshot;
+    g_encRes = cur;
+    g_encReady = true; // the loop takes the buffer
+    g_encBusy = false;
+  }
+}
+
+void requestEncode(bool snapshot) {
+  if (!g_cameraOk || g_encBusy || g_encReady) return;
+  EncJob j{snapshot ? kSnapshotQuality : g_rate.quality(), snapshot, g_res};
+  g_encBusy = true;
+  if (xQueueSend(g_encReq, &j, 0) != pdTRUE) g_encBusy = false;
+}
+
+void dropEncoded() {
+  if (!g_encReady) return;
+  free(g_encBuf);
+  g_encBuf = nullptr;
+  g_encReady = false;
+}
+
+void finishFrame() {
+  free(g_out.jpg);
+  OutFrame fresh;
+  g_out = fresh;
+  portENTER_CRITICAL(&g_txMux);
+  g_retryCount = 0;
+  portEXIT_CRITICAL(&g_txMux);
+}
+
+// ------------------------------------------------------------ streaming
+void stopViewer(const char *why) {
+  if (g_viewer < 0) return;
+  Serial.printf("stream: stopped (%s)\n", why);
+  g_viewer = -1;
+  g_streaming = false;
+  g_snapPending = false;
+  finishFrame();
+  dropEncoded();
+}
+
+void sendChunk(uint16_t i) {
+  size_t off, n;
+  if (!chunkSlice(g_out.len, i, off, n)) return;
+  ChunkHdr h{g_out.id, i, g_out.count, (uint8_t)(g_out.snapshot ? kChunkSnapshot : 0), (uint8_t)g_out.res,
+             (uint32_t)g_out.len, g_out.crc};
+  uint8_t pkt[kEspNowMax];
+  if (!send(g_dev[g_viewer].mac, pkt, encodeChunk(h, g_out.jpg + off, n, pkt, sizeof(pkt)), TxKind::Chunk, i)) {
+    // the radio queue is full: try this chunk again on the next pass
+    portENTER_CRITICAL(&g_txMux);
+    if (g_retryCount < kTxFifo) g_retry[g_retryCount++] = i;
+    portEXIT_CRITICAL(&g_txMux);
+  }
+  if (!g_out.firstTx) g_out.firstTx = millis();
+}
+
+void streamTick(uint32_t now) {
+  if (g_viewer < 0) return;
+  // take a finished encode
+  if (g_encReady && !g_out.jpg) {
+    uint8_t *buf = g_encBuf;
+    size_t len = g_encLen;
+    bool snap = g_encSnapshot;
+    Res res = g_encRes;
+    g_encBuf = nullptr;
+    g_encReady = false;
+    if (!buf || !len || len > kMaxFrameBytes) {
+      free(buf);
+      if (!snap) g_rate.onTimeout(); // too large: lower the quality
+    } else if (snap || g_streaming) {
+      g_out.jpg = buf;
+      g_out.len = len;
+      g_out.id = ++g_frameId;
+      g_out.count = chunkCount(len);
+      g_out.crc = crc32(buf, len);
+      g_out.res = res;
+      g_out.snapshot = snap;
+      g_out.sending = true;
+      g_out.started = now;
+      if (snap) g_snapPending = false;
+    } else {
+      free(buf);
+    }
+  }
+  // send chunks (retries first), at most kChunksInFlight queued in the radio
+  if (g_out.jpg && g_out.sending) {
+    while (g_chunksInFlight < kChunksInFlight) {
+      int retry = -1;
+      portENTER_CRITICAL(&g_txMux);
+      if (g_retryCount > 0 && g_out.retries < g_out.count) retry = g_retry[--g_retryCount];
+      else g_retryCount = 0;
+      portEXIT_CRITICAL(&g_txMux);
+      if (retry >= 0) {
+        ++g_out.retries;
+        sendChunk((uint16_t)retry);
+      } else if (g_out.resendPos < g_out.resendN) {
+        sendChunk(g_out.resend[g_out.resendPos++]);
+      } else if (g_out.next < g_out.count) {
+        sendChunk(g_out.next++);
+      } else {
+        break;
+      }
+    }
+    if (g_out.next >= g_out.count && g_out.resendPos >= g_out.resendN && g_chunksInFlight == 0 && g_retryCount == 0) {
+      g_out.sending = false;
+      g_out.waitingAck = true;
+      g_out.doneTx = now;
+    }
+  }
+  // waiting for the viewer's ack
+  if (g_out.jpg && g_out.waitingAck) {
+    if (g_out.snapshot) {
+      if (now - g_out.started > kSnapshotGiveUpMs) {
+        Serial.println("snapshot: no complete copy reached the device, giving up");
+        finishFrame();
+        if (!g_streaming) stopViewer("snapshot done");
+      }
+    } else if (now - g_out.doneTx > g_rate.ackTimeoutMs()) {
+      g_rate.onTimeout();
+      finishFrame();
+    }
+  }
+  // capture the next frame while the current one is on its way
+  if (g_snapPending && !g_out.jpg && !g_encBusy && !g_encReady) {
+    requestEncode(true);
+  } else if (g_streaming && !g_snapPending && (int32_t)(now - g_nextCaptureAt) >= 0 && !g_encBusy && !g_encReady &&
+             (!g_out.jpg || !g_out.sending)) {
+    requestEncode(false);
+    g_nextCaptureAt = now + g_rate.frameIntervalMs();
+  }
+}
+
+void onFrameAck(int di, const FrameAck &a, uint32_t now) {
+  if (di != g_viewer || !g_out.jpg || a.frameId != g_out.id) return;
+  if (g_out.snapshot) {
+    if (!a.ok) return; // the device asks for missing chunks with Resend
+    Serial.printf("snapshot: %u bytes delivered\n", (unsigned)g_out.len);
+    finishFrame();
+    if (!g_streaming) stopViewer("snapshot done");
+    return;
+  }
+  g_rate.onAck(now - (g_out.firstTx ? g_out.firstTx : now), a.ok != 0, a.hint == (uint8_t)AckHint::SlowDown);
+  finishFrame();
+}
+
+void onResend(int di, const Resend &r) {
+  if (di != g_viewer || !g_out.jpg || r.frameId != g_out.id || !g_out.snapshot) return;
+  int n = 0;
+  for (int i = 0; i < r.n; ++i)
+    if (r.idx[i] < g_out.count) g_out.resend[n++] = r.idx[i];
+  g_out.resendN = n;
+  g_out.resendPos = 0;
+  g_out.sending = n > 0;
+  g_out.waitingAck = n == 0;
+}
+
+void startStream(int di, Res res, uint8_t quality) {
+  g_viewer = di;
+  g_streaming = true;
+  g_res = res;
+  g_maxQ = quality ? quality : kDefaultQuality;
+  g_rate.begin(g_maxQ, res == Res::Qqvga ? kMaxFpsQqvga : kMaxFpsQvga);
+  g_nextCaptureAt = millis();
+  char m[18];
+  macStr(g_dev[di].mac, m);
+  Serial.printf("stream: to %s (%s), %dx%d\n", g_dev[di].nick[0] ? g_dev[di].nick : "device", m, resWidth(res),
+                resHeight(res));
+}
+
+void handleCmd(int di, const Cmd &c) {
+  bool other = g_viewer >= 0 && g_viewer != di;
+  switch ((CmdId)c.id) {
+  case CmdId::Start:
+    if (!g_cameraOk) return reply(di, c, CmdStatus::Failed);
+    if (other) return reply(di, c, CmdStatus::Busy);
+    startStream(di, c.arg0 == (uint8_t)Res::Qqvga ? Res::Qqvga : Res::Qvga, c.arg1 > 95 ? 95 : c.arg1);
+    return reply(di, c, CmdStatus::Ok);
+  case CmdId::Stop:
+    if (g_viewer == di) stopViewer("device asked");
+    return reply(di, c, CmdStatus::Ok);
+  case CmdId::SetRes:
+    if (other) return reply(di, c, CmdStatus::Busy);
+    g_res = c.arg0 == (uint8_t)Res::Qqvga ? Res::Qqvga : Res::Qvga;
+    g_rate.setLimits(g_maxQ, g_res == Res::Qqvga ? kMaxFpsQqvga : kMaxFpsQvga);
+    return reply(di, c, CmdStatus::Ok);
+  case CmdId::SetQuality:
+    if (other) return reply(di, c, CmdStatus::Busy);
+    g_maxQ = c.arg0 < RateControl::kMinQuality ? RateControl::kMinQuality : c.arg0 > 95 ? 95 : c.arg0;
+    g_rate.setLimits(g_maxQ, g_res == Res::Qqvga ? kMaxFpsQqvga : kMaxFpsQvga);
+    return reply(di, c, CmdStatus::Ok);
+  case CmdId::Snapshot:
+    if (!g_cameraOk) return reply(di, c, CmdStatus::Failed);
+    if (other || g_snapPending || (g_out.jpg && g_out.snapshot)) return reply(di, c, CmdStatus::Busy);
+    g_viewer = di; // a snapshot while not streaming makes this device the viewer until it is delivered
+    g_snapPending = true;
+    return reply(di, c, CmdStatus::Ok);
+  case CmdId::SetFlip:
+    if (other) return reply(di, c, CmdStatus::Busy);
+    g_wantVflip = (c.arg0 & 1) != 0;
+    g_wantMirror = (c.arg0 & 2) != 0;
+    g_prefs.putUChar("flip", c.arg0 & 3);
+    return reply(di, c, CmdStatus::Ok);
+  }
+  reply(di, c, CmdStatus::Unknown);
+}
+
+// ------------------------------------------------------------ pairing
+void handlePairReq(const PairReq &p, uint32_t now) {
+  if (!macEq(p.target, g_mac)) return;
+  PairAck ack{};
+  memcpy(ack.target, p.mac, 6);
+  memcpy(ack.mac, g_mac, 6);
+  int ti = findTrusted(p.mac);
+  bool open = g_nTrusted == 0 || (int32_t)(g_pairOpenUntil - now) > 0;
+  uint8_t pkt[kEspNowMax];
+  if (!open) {
+    ack.status = (uint8_t)PairStatus::Closed;
+    Serial.println("pair: refused - press BOOT on the node to allow pairing for 5 minutes");
+    send(kBcast, pkt, encodePairAck(ack, pkt, sizeof(pkt)));
+    return;
+  }
+  if (ti < 0 && g_nTrusted >= kMaxTrusted) {
+    ack.status = (uint8_t)PairStatus::Full;
+    send(kBcast, pkt, encodePairAck(ack, pkt, sizeof(pkt)));
+    return;
+  }
+  uint8_t priv[32], shared[32], key[kKeyLen];
+  bool ok = CamCrypto::keypair(priv, ack.pub) && CamCrypto::shared(priv, p.pub, shared);
+  CamCrypto::wipe(priv, sizeof(priv));
+  if (!ok) {
+    ack.status = (uint8_t)PairStatus::Failed;
+    send(kBcast, pkt, encodePairAck(ack, pkt, sizeof(pkt)));
+    return;
+  }
+  deriveLinkKey(shared, p.mac, g_mac, key);
+  CamCrypto::wipe(shared, sizeof(shared));
+  confirmTag(key, ack.tag);
+  if (ti < 0) ti = g_nTrusted++;
+  Trusted &t = g_trusted[ti];
+  memcpy(t.mac, p.mac, 6);
+  memcpy(t.key, key, kKeyLen);
+  memcpy(t.nick, p.nick, sizeof(t.nick));
+  CamCrypto::wipe(key, sizeof(key));
+  saveTrusted();
+  setPeer(t.mac, t.key);
+  int di = addDevice(p.mac, now);
+  if (di >= 0) {
+    g_dev[di].trusted = ti;
+    memcpy(g_dev[di].nick, p.nick, sizeof(g_dev[di].nick));
+  }
+  ack.status = (uint8_t)PairStatus::Ok;
+  send(kBcast, pkt, encodePairAck(ack, pkt, sizeof(pkt)));
+  char m[18];
+  macStr(p.mac, m);
+  Serial.printf("pair: now trusting %s (%s)\n", p.nick[0] ? p.nick : "device", m);
+}
+
+void forgetTrusted(int ti) {
+  if (ti < 0 || ti >= g_nTrusted) return;
+  esp_now_del_peer(g_trusted[ti].mac);
+  for (int i = 0; i < g_nDev; ++i) {
+    if (g_dev[i].trusted == ti) {
+      if (g_viewer == i) stopViewer("forgotten");
+      g_dev[i].trusted = -1;
+      g_dev[i].linked = false;
+    } else if (g_dev[i].trusted > ti) {
+      --g_dev[i].trusted;
+    }
+  }
+  for (int i = ti; i < g_nTrusted - 1; ++i) g_trusted[i] = g_trusted[i + 1];
+  --g_nTrusted;
+  memset(&g_trusted[g_nTrusted], 0, sizeof(Trusted));
+  saveTrusted();
+}
+
+// ------------------------------------------------------------ receive
+void handle(const Rx &r, uint32_t now) {
+  Type t;
+  if (peek(r.data, r.len, t) != Decode::Ok) return;
+  switch (t) {
+  case Type::Here: {
+    Here h;
+    if (decodeHere(r.data, r.len, h) != Decode::Ok || !macEq(h.target, g_mac) || !macEq(h.mac, r.mac)) return;
+    int di = addDevice(h.mac, now);
+    if (di < 0) return;
+    Device &d = g_dev[di];
+    memcpy(d.nick, h.nick, sizeof(d.nick));
+    d.lastSeen = now;
+    g_scan.onReply(g_scan.channel(), h.trusted && d.trusted >= 0, now);
+    return;
+  }
+  case Type::PairReq: {
+    PairReq p;
+    if (decodePairReq(r.data, r.len, p) == Decode::Ok && macEq(p.mac, r.mac)) handlePairReq(p, now);
+    return;
+  }
+  default: break;
+  }
+  // everything else must come unicast from a paired device (an encrypted peer)
+  int ti = findTrusted(r.mac);
+  if (ti < 0 || !r.unicast) return;
+  int di = addDevice(r.mac, now);
+  if (di < 0) return;
+  Device &d = g_dev[di];
+  d.trusted = ti;
+  d.lastSeen = now;
+  if (!d.linked) {
+    d.linked = true;
+    char m[18];
+    macStr(d.mac, m);
+    Serial.printf("link: %s (%s) connected on channel %u\n", g_trusted[ti].nick, m, (unsigned)g_scan.channel());
+    if (!d.nick[0]) memcpy(d.nick, g_trusted[ti].nick, sizeof(d.nick));
+    sendBeat(di, now, TxKind::Other);
+  }
+  g_scan.onTraffic(now);
+  switch (t) {
+  case Type::Beat: {
+    Beat b;
+    if (decodeBeat(r.data, r.len, b) != Decode::Ok) return;
+    g_scan.onChannelReport(b.channel, now);
+    d.viewing = b.state != 0;
+    if (g_viewer == di && g_streaming && !d.viewing) stopViewer("viewer closed");
+    return;
+  }
+  case Type::Cmd: {
+    Cmd c;
+    if (decodeCmd(r.data, r.len, c) == Decode::Ok) handleCmd(di, c);
+    return;
+  }
+  case Type::FrameAck: {
+    FrameAck a;
+    if (decodeFrameAck(r.data, r.len, a) == Decode::Ok) onFrameAck(di, a, now);
+    return;
+  }
+  case Type::Resend: {
+    Resend rs;
+    if (decodeResend(r.data, r.len, rs) == Decode::Ok) onResend(di, rs);
+    return;
+  }
+  case Type::Forget:
+    Serial.printf("pair: %s forgot this node\n", g_trusted[ti].nick);
+    forgetTrusted(ti);
+    return;
+  default: return;
+  }
+}
+
+// ------------------------------------------------------------ periodic work
+void scanTick(uint32_t now) {
+  int ok = g_probeOk;
+  if (ok >= 0) {
+    g_probeOk = -1;
+    g_scan.onReply(g_scan.channel(), true, now); // a paired device is on this channel
+  }
+  ChannelScan::Step s = g_scan.tick(now);
+  if (s.setChannel) {
+    esp_wifi_set_channel(g_scan.channel(), WIFI_SECOND_CHAN_NONE);
+    Serial.printf("scan: channel %u%s\n", (unsigned)g_scan.channel(),
+                  g_scan.state() == ChannelScan::State::Locked ? " (locked)" : "");
+  }
+  if (s.announce) {
+    sendHello();
+    if (g_scan.state() == ChannelScan::State::Scanning) {
+      // probe paired devices: an acknowledged unicast means one is on this channel
+      for (int ti = 0; ti < g_nTrusted; ++ti) {
+        int di = addDevice(g_trusted[ti].mac, now);
+        if (di >= 0) {
+          g_dev[di].trusted = ti;
+          sendBeat(di, now, TxKind::Probe);
+        }
+      }
+    }
+  }
+}
+
+void devicesTick(uint32_t now) {
+  for (int i = 0; i < g_nDev; ++i) {
+    Device &d = g_dev[i];
+    if (d.linked && now - d.lastSeen > kLinkTimeoutMs) {
+      d.linked = false;
+      Serial.printf("link: %s lost\n", d.nick[0] ? d.nick : "device");
+      if (g_viewer == i) stopViewer("link lost");
+    }
+    if (d.trusted >= 0 && g_scan.state() == ChannelScan::State::Locked && now - d.lastBeat >= kHeartbeatMs)
+      sendBeat(i, now, d.linked ? TxKind::Other : TxKind::Probe);
+  }
+#if CAM_PAIR_BUTTON >= 0
+  static bool wasDown = false;
+  bool down = digitalRead(CAM_PAIR_BUTTON) == LOW;
+  if (down && !wasDown) {
+    g_pairOpenUntil = now + kPairWindowMs;
+    Serial.println("pair: new devices may pair for 5 minutes");
+  }
+  wasDown = down;
+#endif
+}
+} // namespace
+
+void setup() {
+  Serial.begin(115200);
+  uint32_t t0 = millis();
+  while (!Serial && millis() - t0 < 1500) delay(10);
+#if CAM_LED_PIN >= 0 && !CAM_LED_RGB
+  pinMode(CAM_LED_PIN, OUTPUT);
+#endif
+#if CAM_PAIR_BUTTON >= 0
+  pinMode(CAM_PAIR_BUTTON, INPUT_PULLUP);
+#endif
+  led(0, 0, 24);
+  g_prefs.begin("camnode", false);
+  loadTrusted();
+  uint8_t flip = g_prefs.getUChar("flip", 0);
+  g_wantVflip = (flip & 1) != 0;
+  g_wantMirror = (flip & 2) != 0;
+
+  WiFi.mode(WIFI_STA);
+  WiFi.disconnect();
+  esp_wifi_set_ps(WIFI_PS_NONE); // radio always listening: lower latency
+  esp_wifi_get_mac(WIFI_IF_STA, g_mac);
+  String name = g_prefs.getString("name", "");
+  if (name.length()) strlcpy(g_name, name.c_str(), sizeof(g_name));
+  else snprintf(g_name, sizeof(g_name), "Cam-%02X%02X", g_mac[4], g_mac[5]);
+
+  g_rx = xQueueCreate(24, sizeof(Rx));
+  g_encReq = xQueueCreate(1, sizeof(EncJob));
+  if (esp_now_init() != ESP_OK) {
+    Serial.println("espnow: init failed");
+  } else {
+    esp_now_set_pmk(CamCrypto::kPmk);
+    esp_now_register_recv_cb(&onRecv);
+    esp_now_register_send_cb(&onSent);
+    setPeer(kBcast, nullptr);
+    for (int i = 0; i < g_nTrusted; ++i) setPeer(g_trusted[i].mac, g_trusted[i].key);
+  }
+  g_cameraOk = cameraInit();
+  if (g_cameraOk) xTaskCreatePinnedToCore(encTask, "enc", 6144, nullptr, 2, nullptr, 1);
+  g_pairOpenUntil = millis() + kPairWindowMs;
+  g_scan.begin(millis());
+  char m[18];
+  macStr(g_mac, m);
+  Serial.printf("node: %s (%s), %d paired device(s), searching for ObsidianOS devices\n", g_name, m, g_nTrusted);
+}
+
+void loop() {
+  // wait for a packet (short when chunks are waiting to go out)
+  TickType_t wait = (g_out.jpg && g_out.sending) ? 1 : pdMS_TO_TICKS(5);
+  Rx r;
+  uint32_t now = millis();
+  if (xQueueReceive(g_rx, &r, wait) == pdTRUE) {
+    now = millis();
+    handle(r, now);
+    for (int i = 0; i < 8 && xQueueReceive(g_rx, &r, 0) == pdTRUE; ++i) handle(r, now);
+  }
+  now = millis();
+  scanTick(now);
+  devicesTick(now);
+  streamTick(now);
+  ledTick(now);
+}
