@@ -369,9 +369,15 @@ private:
     if (labelN_ >= kLabelMax) return;
     if (px < -20 || px > kMapW + 20 || py < -20 || py > kMapH + 20) return;
     const int16_t h = 14;
-    int16_t tries[2][2] = {{(int16_t)(px + 6), (int16_t)(py - 7)}, {(int16_t)(px - 6 - w), (int16_t)(py - 7)}};
+    // right, left, above, below the dot; a city label must stay fully on the
+    // map and clear of the longitude labels along the bottom edge
+    int16_t tries[4][2] = {{(int16_t)(px + 6), (int16_t)(py - 7)},
+                           {(int16_t)(px - 6 - w), (int16_t)(py - 7)},
+                           {(int16_t)(px - w / 2), (int16_t)(py - 6 - h)},
+                           {(int16_t)(px - w / 2), (int16_t)(py + 6)}};
     for (auto &t : tries) {
       Label L{t[0], t[1], w, h, ref};
+      if (!force && (L.x < 2 || L.x + L.w > kMapW - 2 || L.y < 2 || L.y + L.h > kMapH - 20)) continue;
       bool clash = false;
       for (int k = 0; k < labelN_ && !clash; ++k) {
         const Label &o = labels_[k];
@@ -466,12 +472,19 @@ private:
     const int step = kGridStep[z_];
     char buf[48];
     double top = toSy(0), bottom = toSy(1), left = toSx(0), right = toSx(1);
+    // Grid lines every step; labels only on every n-th line so neighbouring
+    // labels never touch (a "150Â°W" label is ~40 px wide).
+    double colPx = toSx(step / 360.0) - toSx(0);
+    int lonEvery = colPx >= 44 ? 1 : (int)ceil(44.0 / (colPx > 1 ? colPx : 1));
+    double lastLatLabel = 1e9;
     for (int lat = -80 / step * step; lat <= 80; lat += step) {
       double x, y;
       oslogic::mercatorProject(lat, 0, x, y);
       double sy = toSy(y);
       if (sy < area_.y1 - 1 || sy > area_.y2 + 1) continue;
       seg(dc, &ld, left, sy, right, sy, clip);
+      if (sy > area_.y2 - 32 || fabs(lastLatLabel - sy) < 18) continue; // keep clear of the bottom labels
+      lastLatLabel = sy;
       snprintf(buf, sizeof(buf), "%d%s%s", abs(lat), kDeg, lat > 0 ? "N" : (lat < 0 ? "S" : ""));
       text(dc, (lv_coord_t)(area_.x1 + 4), (lv_coord_t)(sy - 14), buf, p.muted, clip);
     }
@@ -479,6 +492,8 @@ private:
       double sx = toSx((lon + 180.0) / 360.0);
       if (sx < area_.x1 - 1 || sx > area_.x2 + 1) continue;
       seg(dc, &ld, sx, top, sx, bottom, clip);
+      if (((lon + 180) / step) % lonEvery) continue;
+      if (sx + 3 > area_.x2 - 36) continue; // the last label would run off the edge
       snprintf(buf, sizeof(buf), "%d%s%s", abs(lon), kDeg, lon > 0 ? "E" : (lon < 0 ? "W" : ""));
       text(dc, (lv_coord_t)(sx + 3), (lv_coord_t)(area_.y2 - 16), buf, p.muted, clip);
     }

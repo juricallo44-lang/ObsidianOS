@@ -32,6 +32,10 @@ public:
     wheel_ = lv_colorwheel_create(top, true);
     lv_obj_set_size(wheel_, 150, 150);
     lv_obj_set_style_arc_width(wheel_, 18, 0);
+    // knob no larger than the ring, so it is never clipped at the wheel's edge
+    lv_obj_set_style_pad_all(wheel_, 2, LV_PART_KNOB);
+    lv_obj_set_style_border_width(wheel_, 2, LV_PART_KNOB);
+    lv_obj_set_style_border_color(wheel_, lv_color_white(), LV_PART_KNOB);
     KIT_EVENT(wheel_, ColorsApp, onWheel, LV_EVENT_VALUE_CHANGED);
     lv_obj_t *side = Ui::plain(top);
     lv_obj_set_size(side, 122, 150);

@@ -31,7 +31,7 @@ public:
     Ui::header(root, "Percent");
     lv_obj_t *body = Ui::body(root);
     static const char *const kNames[] = {"X% of Y", "X is ?% of Y", "Change"};
-    Ui::tabs(body, kNames, 3, mode_,
+    lv_obj_t *tabs = Ui::tabs(body, kNames, 3, mode_,
              [](void *ud, int idx) {
                PercentApp *self = static_cast<PercentApp *>(ud);
                self->mode_ = idx;
@@ -40,6 +40,7 @@ public:
                self->update();
              },
              this);
+    lv_obj_set_style_text_font(tabs, Theme::font12(), LV_PART_ITEMS); // "X is ?% of Y" needs the room
     capX_ = Ui::sectionTitle(body, "");
     inX_ = Ui::input(body, "0", Ui::InputKind::Decimal, 18);
     capY_ = Ui::sectionTitle(body, "");

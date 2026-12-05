@@ -33,8 +33,11 @@ public:
     out_ = Ui::labelWrap(card, "", Theme::text());
     lv_obj_set_style_text_font(out_, Theme::font20(), 0);
     lv_obj_t *meterRow = Ui::row(card, 8);
+    lv_obj_set_width(meterRow, lv_pct(100));
+    lv_obj_set_flex_align(meterRow, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     bar_ = lv_bar_create(meterRow);
-    lv_obj_set_size(bar_, 170, 8);
+    lv_obj_set_size(bar_, 60, 8);
+    lv_obj_set_flex_grow(bar_, 1); // the bar takes what the strength text leaves
     lv_bar_set_range(bar_, 0, 128);
     lv_obj_set_style_bg_color(bar_, Theme::pal().divider, 0);
     lv_obj_set_style_bg_opa(bar_, LV_OPA_COVER, 0);

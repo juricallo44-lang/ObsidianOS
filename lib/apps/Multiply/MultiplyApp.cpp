@@ -122,7 +122,7 @@ private:
       if (tables_ & (1u << i)) lv_btnmatrix_set_btn_ctrl(tb, (uint16_t)i, LV_BTNMATRIX_CTRL_CHECKED);
     KIT_EVENT(tb, MultiplyApp, onTable, LV_EVENT_VALUE_CHANGED);
     Ui::sectionTitle(setup_, "Mode");
-    static const char *const kModes[] = {"Multiply", "Mixed with division"};
+    static const char *const kModes[] = {"Multiply", "With division"};
     Ui::tabs(setup_, kModes, 2, mode_,
              [](void *ud, int i) {
                MultiplyApp *self = static_cast<MultiplyApp *>(ud);
