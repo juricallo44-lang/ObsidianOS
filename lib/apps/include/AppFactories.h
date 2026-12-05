@@ -26,6 +26,10 @@ AppBase *createBreatheApp();
 AppBase *createCoinApp();
 AppBase *createRandomApp();
 AppBase *createMultiplyApp();
+AppBase *createBookmarksApp();
+AppBase *createContactsApp();
+AppBase *createCalendarApp();
+AppBase *createClockApp();
 AppBase *createNotesApp();
 AppBase *createTasksApp();
 AppBase *createShoppingApp();
@@ -39,12 +43,12 @@ AppBase *createWalletApp();
 #define OS_FACTORY_Messages nullptr
 #define OS_FACTORY_Weather nullptr
 #define OS_FACTORY_News nullptr
-#define OS_FACTORY_Clock nullptr
+#define OS_FACTORY_Clock (&createClockApp)
 #define OS_FACTORY_Calculator (&createCalculatorApp)
 #define OS_FACTORY_Notes (&createNotesApp)
 #define OS_FACTORY_Files nullptr
-#define OS_FACTORY_Calendar nullptr
-#define OS_FACTORY_Contacts nullptr
+#define OS_FACTORY_Calendar (&createCalendarApp)
+#define OS_FACTORY_Contacts (&createContactsApp)
 #define OS_FACTORY_Mail nullptr
 #define OS_FACTORY_Browser nullptr
 #define OS_FACTORY_Maps nullptr
@@ -58,7 +62,7 @@ AppBase *createWalletApp();
 #define OS_FACTORY_Wallet (&createWalletApp)
 #define OS_FACTORY_Books nullptr
 #define OS_FACTORY_Compass nullptr
-#define OS_FACTORY_Bookmarks nullptr
+#define OS_FACTORY_Bookmarks (&createBookmarksApp)
 #define OS_FACTORY_Convert (&createConvertApp)
 #define OS_FACTORY_TipSplit (&createTipSplitApp)
 #define OS_FACTORY_Percent (&createPercentApp)

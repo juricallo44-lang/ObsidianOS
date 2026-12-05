@@ -47,7 +47,7 @@ public:
 
   void onCreate(lv_obj_t *root, const Intent &) override {
     tx_ = static_cast<Tx *>(heap_caps_calloc(kMax, sizeof(Tx), MALLOC_CAP_SPIRAM));
-    currency_ = (int)Settings::getInt("wallet", "cur", 0) % kCurrencyCount;
+    currency_ = Settings::get().currency % kCurrencyCount;
     load();
     struct tm now;
     TimeService::localNow(now);
@@ -254,7 +254,7 @@ private:
                  [](void *ud, int c) {
                    WalletApp *self = static_cast<WalletApp *>(ud);
                    self->currency_ = c;
-                   Settings::setInt("wallet", "cur", c);
+                   Settings::update([c](SysSettings &st) { st.currency = (uint8_t)c; });
                    lv_async_call(asyncRefresh, self);
                  },
                  this);
