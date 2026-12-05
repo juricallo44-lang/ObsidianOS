@@ -26,6 +26,7 @@ AppBase *createBreatheApp();
 AppBase *createCoinApp();
 AppBase *createRandomApp();
 AppBase *createMultiplyApp();
+AppBase *createMusicApp();
 AppBase *createPhotosApp();
 AppBase *createBooksApp();
 AppBase *createFilesApp();
@@ -87,7 +88,7 @@ AppBase *createWalletApp();
 #define OS_FACTORY_MetroRun nullptr
 #define OS_FACTORY_Reaction (&createReactionApp)
 #define OS_FACTORY_Game2048 (&createGame2048App)
-#define OS_FACTORY_Music nullptr
+#define OS_FACTORY_Music (&createMusicApp)
 #define OS_FACTORY_Photos (&createPhotosApp)
 #define OS_FACTORY_Camera nullptr
 #define OS_FACTORY_Settings nullptr

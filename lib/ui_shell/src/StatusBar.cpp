@@ -18,6 +18,7 @@ lv_obj_t *s_spin = nullptr;
 lv_obj_t *s_sd = nullptr;
 lv_obj_t *s_wifi[4] = {nullptr};
 lv_obj_t *s_wifiBox = nullptr;
+lv_obj_t *s_media = nullptr; // note glyph while music plays, REC while recording
 lv_obj_t *s_batt = nullptr;
 lv_obj_t *s_pct = nullptr;
 char s_lastTime[12] = "";
@@ -57,7 +58,7 @@ void update(bool force) {
     lv_label_set_text(s_time, t);
   }
   int flags = (d.alarmEnabled ? 1 : 0) | ((d.netBusy || !d.timeSynced) && d.wifiConnected ? 2 : 0) |
-              (d.sdMounted ? 4 : 0) | (d.dnd ? 8 : 0);
+              (d.sdMounted ? 4 : 0) | (d.dnd ? 8 : 0) | (d.musicPlaying ? 16 : 0) | (d.recording ? 32 : 0);
   if (force || flags != s_lastFlags) {
     s_lastFlags = flags;
     if (flags & 1) lv_obj_clear_flag(s_alarm, LV_OBJ_FLAG_HIDDEN);
@@ -66,6 +67,13 @@ void update(bool force) {
     else lv_obj_add_flag(s_spin, LV_OBJ_FLAG_HIDDEN);
     if (flags & 4) lv_obj_clear_flag(s_sd, LV_OBJ_FLAG_HIDDEN);
     else lv_obj_add_flag(s_sd, LV_OBJ_FLAG_HIDDEN);
+    if (flags & 48) {
+      lv_label_set_text(s_media, (flags & 32) ? "REC" : LV_SYMBOL_AUDIO);
+      lv_obj_set_style_text_color(s_media, (flags & 32) ? Theme::pal().error : Theme::pal().accent, 0);
+      lv_obj_clear_flag(s_media, LV_OBJ_FLAG_HIDDEN);
+    } else {
+      lv_obj_add_flag(s_media, LV_OBJ_FLAG_HIDDEN);
+    }
     lv_label_set_text(s_alarm, (flags & 8) ? LV_SYMBOL_BELL " " LV_SYMBOL_MUTE : LV_SYMBOL_BELL);
     if ((flags & 8) && !(flags & 1)) {
       lv_label_set_text(s_alarm, LV_SYMBOL_MUTE);
@@ -166,6 +174,10 @@ void begin() {
   lv_obj_add_style(s_spin, Theme::divider(), LV_PART_MAIN);
   lv_obj_set_style_arc_color(s_spin, Theme::pal().divider, LV_PART_MAIN);
   lv_obj_set_style_arc_color(s_spin, Theme::pal().accent, LV_PART_INDICATOR);
+  s_media = lv_label_create(right);
+  lv_obj_set_style_text_font(s_media, Theme::font12(), 0);
+  lv_label_set_text(s_media, LV_SYMBOL_AUDIO);
+  lv_obj_add_flag(s_media, LV_OBJ_FLAG_HIDDEN);
   s_sd = lv_label_create(right);
   lv_obj_set_style_text_font(s_sd, Theme::font12(), 0);
   lv_obj_add_style(s_sd, Theme::muted(), 0);
